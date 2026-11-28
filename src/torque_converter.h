@@ -220,6 +220,7 @@ class TorqueConverter {
 
         int pid_i_val = 0;
         int pid_i_val_old = 0;
+        int coast_i_remainder = 0;
 };
 
 #endif

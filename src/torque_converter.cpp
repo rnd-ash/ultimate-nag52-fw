@@ -39,6 +39,7 @@ const int16_t TCC_PID_IZ_PULL[5] = {300, 200, 100, 30, 3};
 
 const int16_t TCC_PID_PZ_PUSH[5] = {50, 50, 75, 100, 125};
 const int16_t TCC_PID_IZ_PUSH[5] = {300, 20, 5, 2, 2};
+const int TCC_COAST_I_DIVISOR = 500; // 100 * 100 / 20 ms
 
 TorqueConverter::TorqueConverter(uint16_t max_gb_rating)  {
     if (0 == TCC_CURRENT_SETTINGS.tcc_max_trq_override) {
@@ -195,6 +196,7 @@ bool TorqueConverter::check_if_pulling(SensorData* sensors) {
             this->timer_till_pid = 50;
             this->pid_i_val = 0;
             this->pid_i_val_old = 0;
+            this->coast_i_remainder = 0;
         }
     } else {
         // Pushing, check if we are pulling now
@@ -206,6 +208,7 @@ bool TorqueConverter::check_if_pulling(SensorData* sensors) {
             this->timer_till_adapt = 150; // 3 seconds
             this->pid_i_val = 0;
             this->pid_i_val_old = 0;
+            this->coast_i_remainder = 0;
             this->timer_till_pid = 50;
         }
     }
@@ -326,6 +329,11 @@ void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear cur
       this->timer_block_slipping = 10;
     }
 
+    const bool regulating_slip = this->current_tcc_state == InternalTccState::Slipping && this->target_tcc_state == InternalTccState::Slipping;
+    if (!regulating_slip || !TCC_CURRENT_SETTINGS.pid_enable) {
+        this->coast_i_remainder = 0;
+    }
+
     // Now process output pressures
     if (this->current_tcc_state == InternalTccState::Open && this->target_tcc_state == InternalTccState::Open) {
         // Open
@@ -336,10 +344,11 @@ void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear cur
         // Open -> Slipping
         // PID and MAP pressure set by fill_tcc()
         this->tcc_commanded_pressure = this->tcc_shift_pressure;
-    } else if (this->current_tcc_state == InternalTccState::Slipping && this->target_tcc_state == InternalTccState::Slipping) {
+    } else if (regulating_slip) {
         // Slipping (Steady)
         this->tcc_shift_pressure = 0;
         this->map_pressure = this->get_tcc_adapt_map_pressure(current_g, sd);
+        const int previous_coast_i_remainder = this->coast_i_remainder;
 
         bool is_adaptable = TCC_CURRENT_SETTINGS.adapt_enable && !is_shifting;
         if (TCC_CURRENT_SETTINGS.pid_enable) {
@@ -363,10 +372,17 @@ void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear cur
                 this->pid_i_val = this->pid_i_val_old;
               } else if (!this->upshifting && this->release_shifting) {
                 this->pid_i_val = MIN(0, this->pid_i_val);
+                this->coast_i_remainder = 0;
               }
             } else if (!this->pulling || 0 == this->timer_till_pid) {
-              int i_adder = (((this->pid_i_weight * slip_delta) / 100) * 20) / 100;
-              this->pid_i_val += i_adder;
+                if (this->pulling) {
+                    const int i_adder = (((this->pid_i_weight * slip_delta) / 100) * 20) / 100;
+                    this->pid_i_val += i_adder;
+                } else {
+                    const int coast_i_step = this->pid_i_weight * slip_delta + this->coast_i_remainder;
+                    this->pid_i_val += coast_i_step / TCC_COAST_I_DIVISOR;
+                    this->coast_i_remainder = coast_i_step % TCC_COAST_I_DIVISOR;
+                }
             }
             // Dynamic PID modifier
             if (this->actual_slip_abs < SLIP_V_WHEN_OPEN) {
@@ -392,6 +408,7 @@ void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear cur
         if (this->tcc_commanded_pressure > 15000 || this->tcc_commanded_pressure < 0) {
             is_adaptable = false;
             this->pid_i_val = this->pid_i_val_old;
+            this->coast_i_remainder = previous_coast_i_remainder;
             this->tcc_commanded_pressure = MIN(15000, MAX(0, this->tcc_commanded_pressure));
         }
 
@@ -508,6 +525,7 @@ void TorqueConverter::update(GearboxGear curr_gear, GearboxGear targ_gear, Press
         this->timer_command_p = 0;
         this->timer_till_adapt = 10;
         this->timer_till_pid = 10;
+        this->coast_i_remainder = 0;
         return;
     }
 

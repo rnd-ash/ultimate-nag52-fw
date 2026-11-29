@@ -471,14 +471,16 @@ bool Gearbox::elapse_shift(GearChange req_lookup, AbstractProfile* profile, bool
 
         pressure_manager->notify_shift_start(sid.change, is_upshift && !algo->is_release_shift());
         uint8_t algo_phase_id = 0;
+        bool n_detected = false;
         while (process_shift) {
             sid.n3_rpm = this->speed_sensors.n3;
             uint32_t start_time = GET_CLOCK_TIME();
             bool stationary_shift = this->is_stationary();
             // Shifter moved mid shift!
-            if (!is_shifter_in_valid_drive_pos(this->shifter_pos)) {
+            if (!is_shifter_in_valid_drive_pos(this->shifter_pos) && TCUIO::parking_lock() != 0) {
                 process_shift = false;
                 result = false;
+                n_detected = true;
                 break;
             }
 
@@ -557,8 +559,8 @@ bool Gearbox::elapse_shift(GearChange req_lookup, AbstractProfile* profile, bool
             this->last_motion_gear = this->actual_gear;
         }
         else {
-            if (!is_shifter_in_valid_drive_pos(this->shifter_pos)) {
-                ESP_LOGE("SHIFT", "Shift failed due to selector moving");
+            if (n_detected) {
+                ESP_LOGE("SHIFT", "Shift failed due to N detected (PLL + Shifter)");
                 this->target_gear = GearboxGear::Neutral;
                 this->actual_gear = GearboxGear::Neutral;
             }

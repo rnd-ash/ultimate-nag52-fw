@@ -745,7 +745,7 @@ void ShiftingAlgorithm::mark_end_torque_adapt() {
                 corr += old;
                 if (corr > 200 || corr < -200) {
                     ESP_LOGW("TRQ_ADAPT", "Torque limit hit %d Nm, clamping", corr);
-                    old = MIN(200, MAX(-200, corr));
+                    corr = MIN(200, MAX(-200, corr));
                 } else {
                     ESP_LOGI("TRQ_ADAPT", "%d Nm - %d RPM - %d load", (int)corr, this->input_rpm_trq_adapt_map, this->trq_adapt_engine_load_percent);
                 }

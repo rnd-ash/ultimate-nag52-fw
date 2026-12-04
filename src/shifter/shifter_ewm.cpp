@@ -1,7 +1,11 @@
 #include "shifter_ewm.h"
+#include "canbus/can_defines.h"
+#include "canbus/can_hal.h"
+#include "clock.h"
 #include "programselector/programselectorbuttonewm.h"
 #include "programselector/programselectorswitchewm.h"
 #include "programselector/programselectorSLR.h"
+#include "shifter/shifter.h"
 
 ShifterEwm::ShifterEwm(const ETS_MODULE_SETTINGS *shifter_settings)
 {
@@ -36,14 +40,14 @@ DiagProfileInputState ShifterEwm::diag_get_profile_input(void) {
 	return ret;
 }
 
+ShifterPosition ShifterEwm::diag_get_shifter_position(void)
+{
+  return egs_can_hal->internal_can_shifter_get_shifter_position(500);
+}
+
 ShifterPosition ShifterEwm::get_shifter_position(void)
 {
-	ShifterPosition pos = ShifterPosition::SignalNotAvailable;
-	if (nullptr != egs_can_hal) {
-
-		pos = egs_can_hal->internal_can_shifter_get_shifter_position(expire_time_ms);
-	}
-	return pos;
+  return this->tx_pos;
 }
 
 AbstractProfile *ShifterEwm::get_profile(void)
@@ -80,7 +84,28 @@ ShifterStyle ShifterEwm::get_shifter_type() {
 	return ShifterStyle::EWM;
 }
 
+void ShifterEwm::set_manual_prof_active(bool manual) {
+  this->manual_prog = manual;
+}
+
 void ShifterEwm::update(void)
 {
-	set_program_button_pressed(egs_can_hal->get_profile_btn_press(expire_time_ms), egs_can_hal->get_profile_switch_pos(expire_time_ms));
+  if (nullptr != egs_can_hal) {
+		this->tx_pos = egs_can_hal->internal_can_shifter_get_shifter_position(expire_time_ms);
+		set_program_button_pressed(egs_can_hal->get_profile_btn_press(expire_time_ms), egs_can_hal->get_profile_switch_pos(expire_time_ms));
+	}
+
+  if (this->tx_pos == ShifterPosition::PLUS) {
+    this->tx_tiptronic = PaddlePosition::Plus;
+    this->tx_pos = ShifterPosition::D;
+  } else if (this->tx_pos == ShifterPosition::MINUS) {
+    this->tx_tiptronic = PaddlePosition::Minus;
+    this->tx_pos = ShifterPosition::D;
+  } else {
+    this->tx_tiptronic = PaddlePosition::None;
+  }
+}
+
+PaddlePosition ShifterEwm::get_tiptronic_position(void) {
+  return this->tx_tiptronic;
 }

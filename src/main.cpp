@@ -240,8 +240,7 @@ inline void set_start_enable(void)
 void input_manager(void)
 {
     PaddlePosition paddle_pos_last = PaddlePosition::None;
-    ShifterPosition shifter_pos_last = ShifterPosition::SignalNotAvailable;
-    ShifterPosition spos;
+    PaddlePosition shifter_pos_last = PaddlePosition::None;
     while (1)
     {
         pcb_gpio_matrix->read_input_signals();
@@ -272,24 +271,26 @@ void input_manager(void)
                 paddle_pos_last = paddle;
             }
 
-            spos = shifter->get_shifter_position();
-            if (spos != shifter_pos_last)
+
+
+            PaddlePosition shifter_pos = shifter->get_tiptronic_position();
+            if (shifter_pos != shifter_pos_last)
             {
                 // Same position, ignore
                 // Process last request of the user
-                switch (spos)
+                switch (shifter_pos)
                 {
-                case ShifterPosition::PLUS:
+                case PaddlePosition::Plus:
                     gearbox->inc_gear_request();
                     break;
-                case ShifterPosition::MINUS:
+                case PaddlePosition::Minus:
                     gearbox->dec_gear_request();
                     break;
                 default:
                     break;
                 }
-                
-                shifter_pos_last = spos;
+
+                shifter_pos_last = shifter_pos;
             }
             shifter->update();
         }

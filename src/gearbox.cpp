@@ -1,6 +1,8 @@
 #include "gearbox.h"
 #include "canbus/can_defines.h"
+#include "clock.h"
 #include "common_structs_ops.h"
+#include "engines/hfm_engine.hpp"
 #include "nvs/eeprom_config.h"
 #include "adv_opts.h"
 #include <tcu_maths.h>
@@ -1436,6 +1438,7 @@ void Gearbox::controller_loop()
                     AbstractProfile* p = this->current_profile;
                     // Exit critical
                     portEXIT_CRITICAL(&this->profile_mutex);
+                    shifter->set_manual_prof_active(p == race || p == manual || p == winter);
                     // Check if profile is loaded
                     if (p != nullptr)
                     {

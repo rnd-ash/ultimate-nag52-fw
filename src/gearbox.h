@@ -162,6 +162,7 @@ private:
     // downshift again until it is re-armed (See kickdown_rearm_rpm_offset)
     bool kickdown_rearm_pending = false;
     uint8_t timer_shifter_n = 0;
+    uint32_t driving_start_time = 0;
 
 };
 

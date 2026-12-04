@@ -3,6 +3,7 @@
 #ifndef PROFILES_H
 #define PROFILES_H
 
+#include "canbus/can_defines.h"
 #include "common_structs.h"
 #include "stored_map.h"
 #include <cstdint>
@@ -69,7 +70,7 @@ public:
     // static AbstractProfile *profile_from_auto_ty(AutoProfile prof);
     void update(SensorData* sensors);
     virtual GearboxProfile get_profile(void) const = 0;
-    virtual GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual) = 0;
+    virtual GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) = 0;
     virtual bool should_upshift(GearboxGear current_gear, SensorData* sensors) = 0;
     virtual bool should_downshift(GearboxGear current_gear, SensorData* sensors) = 0;
     ShiftCharacteristics get_shift_characteristics(GearChange requested, SensorData* sensors);
@@ -126,7 +127,7 @@ class AgilityProfile : public AbstractProfile {
 public:
     explicit AgilityProfile(bool is_diesel);
     GearboxProfile get_profile(void) const override { return GearboxProfile::Agility; }
-    GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual) override;
+    GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) override;
     bool should_upshift(GearboxGear current_gear, SensorData* sensors) override;
     bool should_downshift(GearboxGear current_gear, SensorData* sensors) override;
     bool extra_shift_dynamics(void) override {
@@ -138,7 +139,7 @@ class ComfortProfile : public AbstractProfile {
 public:
     explicit ComfortProfile(bool is_diesel);
     GearboxProfile get_profile(void) const override { return GearboxProfile::Comfort; }
-    GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual) override;
+    GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) override;
     bool should_upshift(GearboxGear current_gear, SensorData* sensors) override;
     bool should_downshift(GearboxGear current_gear, SensorData* sensors) override;
     GearboxGear get_start_gear(void) const override {
@@ -150,7 +151,7 @@ class WinterProfile : public AbstractProfile {
 public:
     explicit WinterProfile(bool is_diesel);
     GearboxProfile get_profile(void) const override { return GearboxProfile::Winter; }
-    GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual) override;
+    GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) override;
     bool should_upshift(GearboxGear current_gear, SensorData* sensors) override;
     bool should_downshift(GearboxGear current_gear, SensorData* sensors) override;
     GearboxGear get_start_gear(void) const override {
@@ -162,7 +163,7 @@ class StandardProfile : public AbstractProfile {
 public:
     explicit StandardProfile(bool is_diesel);
     GearboxProfile get_profile(void) const override { return GearboxProfile::Standard; }
-    GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual) override;
+    GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) override;
     bool should_upshift(GearboxGear current_gear, SensorData* sensors) override;
     bool should_downshift(GearboxGear current_gear, SensorData* sensors) override;
 };
@@ -171,7 +172,7 @@ class ManualProfile : public AbstractProfile {
 public:
     explicit ManualProfile(bool is_diesel);
     GearboxProfile get_profile(void) const override { return GearboxProfile::Manual; }
-    GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual) override;
+    GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) override;
     bool should_upshift(GearboxGear current_gear, SensorData* sensors) override;
     bool should_downshift(GearboxGear current_gear, SensorData* sensors) override;
 };
@@ -180,7 +181,7 @@ class RaceProfile : public AbstractProfile {
 public:
     explicit RaceProfile(bool is_diesel);
     GearboxProfile get_profile(void) const override { return GearboxProfile::Race; }
-    GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual) override;
+    GearboxDisplayGear get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) override;
     bool should_upshift(GearboxGear current_gear, SensorData* sensors) override;
     bool should_downshift(GearboxGear current_gear, SensorData* sensors) override;
     bool extra_shift_dynamics(void) override {

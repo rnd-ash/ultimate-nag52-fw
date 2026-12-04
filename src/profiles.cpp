@@ -123,31 +123,8 @@ AgilityProfile::AgilityProfile(bool is_diesel) : AbstractProfile(
 }
 
 
-GearboxDisplayGear AgilityProfile::get_display_gear(GearboxGear target, GearboxGear actual) {
-   switch (target) {
-        case GearboxGear::Park:
-            return GearboxDisplayGear::P;
-        case GearboxGear::Reverse_First:
-        case GearboxGear::Reverse_Second:
-            return GearboxDisplayGear::R;
-        case GearboxGear::Neutral:
-            return GearboxDisplayGear::N;
-        case GearboxGear::First:
-        case GearboxGear::Second:
-        case GearboxGear::Third:
-        case GearboxGear::Fourth:
-        case GearboxGear::Fifth:
-            if (ETS_CURRENT_SETTINGS.auto_show_gears_always) {
-                // Safety - GearboxGear for 1-5 = DisplayGear -3
-                return (GearboxDisplayGear)(((uint8_t)target) + 4);
-            } else {
-                return GearboxDisplayGear::D;
-            }
-            break;
-        case GearboxGear::SignalNotAvailable:
-        default:
-            return GearboxDisplayGear::SNA;
-    }
+GearboxDisplayGear AgilityProfile::get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) {
+  return standard->get_display_gear(target, actual, restricted);
 }
 
 bool AgilityProfile::should_upshift(GearboxGear current_gear, SensorData* sensors) {
@@ -221,31 +198,8 @@ ComfortProfile::ComfortProfile(bool is_diesel) : AbstractProfile(
     ) {
 }
 
-GearboxDisplayGear ComfortProfile::get_display_gear(GearboxGear target, GearboxGear actual) {
-    switch (target) {
-        case GearboxGear::Park:
-            return GearboxDisplayGear::P;
-        case GearboxGear::Reverse_First:
-        case GearboxGear::Reverse_Second:
-            return GearboxDisplayGear::R;
-        case GearboxGear::Neutral:
-            return GearboxDisplayGear::N;
-        case GearboxGear::First:
-        case GearboxGear::Second:
-        case GearboxGear::Third:
-        case GearboxGear::Fourth:
-        case GearboxGear::Fifth:
-            if (ETS_CURRENT_SETTINGS.auto_show_gears_always) {
-                // Safety - GearboxGear for 1-5 = DisplayGear -3
-                return (GearboxDisplayGear)(((uint8_t)target) + 4);
-            } else {
-                return GearboxDisplayGear::D;
-            }
-            break;
-        case GearboxGear::SignalNotAvailable:
-        default:
-            return GearboxDisplayGear::SNA;
-    }
+GearboxDisplayGear ComfortProfile::get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) {
+  return standard->get_display_gear(target, actual, restricted);
 }
 
 bool ComfortProfile::should_upshift(GearboxGear current_gear, SensorData* sensors) {
@@ -298,7 +252,7 @@ WinterProfile::WinterProfile(bool is_diesel) : AbstractProfile(
     ) {
 }
 
-GearboxDisplayGear WinterProfile::get_display_gear(GearboxGear target, GearboxGear actual) {
+GearboxDisplayGear WinterProfile::get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) {
     switch (target) {
         case GearboxGear::Park:
             return GearboxDisplayGear::P;
@@ -353,7 +307,7 @@ StandardProfile::StandardProfile(bool is_diesel) : AbstractProfile(
     ) {
 }
 
-GearboxDisplayGear StandardProfile::get_display_gear(GearboxGear target, GearboxGear actual) {
+GearboxDisplayGear StandardProfile::get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) {
     switch (target) {
         case GearboxGear::Park:
             return GearboxDisplayGear::P;
@@ -371,7 +325,17 @@ GearboxDisplayGear StandardProfile::get_display_gear(GearboxGear target, Gearbox
                 // Safety - GearboxGear for 1-5 = DisplayGear -4
                 return (GearboxDisplayGear)(((uint8_t)target) + 4);
             } else {
-                return GearboxDisplayGear::D;
+                if (restricted == GearboxGear::Fourth) {
+                  return GearboxDisplayGear::Four;
+                } else if (restricted == GearboxGear::Third) {
+                  return GearboxDisplayGear::Three;
+                } else if (restricted == GearboxGear::Second) {
+                  return GearboxDisplayGear::Two;
+                } else if (restricted == GearboxGear::First) {
+                  return GearboxDisplayGear::One;
+                } else {
+                  return GearboxDisplayGear::D;
+                }
             }
             break;
         case GearboxGear::SignalNotAvailable:
@@ -433,7 +397,7 @@ bool StandardProfile::should_downshift(GearboxGear current_gear, SensorData* sen
     }
 }
 
-GearboxDisplayGear ManualProfile::get_display_gear(GearboxGear target, GearboxGear actual) {
+GearboxDisplayGear ManualProfile::get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) {
     switch (target) {
         case GearboxGear::Park:
             return GearboxDisplayGear::P;
@@ -509,8 +473,8 @@ RaceProfile::RaceProfile(bool is_diesel): AbstractProfile(
     ) {
 }
 
-GearboxDisplayGear RaceProfile::get_display_gear(GearboxGear target, GearboxGear actual) {
-    return manual->get_display_gear(target, actual);
+GearboxDisplayGear RaceProfile::get_display_gear(GearboxGear target, GearboxGear actual, GearboxGear restricted) {
+    return manual->get_display_gear(target, actual, restricted);
 }
 
 bool RaceProfile::should_upshift(GearboxGear current_gear, SensorData* sensors) {

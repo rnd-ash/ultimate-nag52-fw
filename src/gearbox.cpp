@@ -1717,7 +1717,7 @@ void Gearbox::controller_loop()
                 else {
                     egs_can_hal->set_display_msg(GearboxMessage::None);
                 }
-                egs_can_hal->set_display_gear(this->current_profile->get_display_gear(this->target_gear, this->actual_gear), this->current_profile == manual);
+                egs_can_hal->set_display_gear(this->current_profile->get_display_gear(this->target_gear, this->actual_gear, this->restrict_target), this->current_profile == manual);
             }
         }
         portEXIT_CRITICAL(&this->profile_mutex);

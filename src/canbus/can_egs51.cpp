@@ -529,6 +529,10 @@ void Egs51Can::set_drive_profile(GearboxProfile p) {
 void Egs51Can::set_display_msg(GearboxMessage msg) {
 }
 
+void Egs51Can::set_safe_start(bool can_start) {
+  this->gs218.CAN_START = can_start;
+}
+
 void Egs51Can::set_wheel_torque_multi_factor(float ratio) {
 }
 

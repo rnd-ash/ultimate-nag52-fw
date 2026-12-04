@@ -632,7 +632,7 @@ int16_t CrossoverShift::get_and_set_adapt_rpm_off_clutch() {
 }
 
 void CrossoverShift::fill_adapt() {
-    if (this->do_fill_time_adaptation && !this->end_of_fill_time_adapt) {
+    if (this->do_fill_time_adaptation && !this->end_of_fill_time_adapt && !this->torque_jumped) {
         // Waiting for clutch movement (Checked and verified)
         int16_t rpm_clamped = this->get_and_set_adapt_rpm_off_clutch();
         bool rpm_in_limits = (sd->input_rpm <= sd->engine_rpm && upshifting) || (sd->engine_rpm <= sd->input_rpm && !upshifting);
@@ -658,7 +658,7 @@ void CrossoverShift::fill_adapt() {
 }
 
 void CrossoverShift::overlap_adapt() {
-    if (this->do_fill_time_adaptation && !this->end_of_fill_time_adapt) {
+    if (this->do_fill_time_adaptation && !this->end_of_fill_time_adapt && !this->torque_jumped) {
         // Waiting for clutch movement (Checked and verified)
         int16_t rpm_clamped = this->get_and_set_adapt_rpm_off_clutch();
         int max_trq = pm->calc_max_torque_for_clutch(sid->targ_g, sid->applying, sid->prefill_info.low_fill_pressure_on_clutch, CoefficientTy::Sliding);
@@ -683,7 +683,7 @@ void CrossoverShift::overlap_adapt() {
 }
 
 void CrossoverShift::overlap2_adapt() {
-    if (this->do_fill_time_adaptation && !this->end_of_fill_time_adapt) {
+    if (this->do_fill_time_adaptation && !this->end_of_fill_time_adapt && !this->torque_jumped) {
         // Now we are FAR too late, so we must increase pressure
         int max_trq = pm->calc_max_torque_for_clutch(sid->targ_g, sid->applying, sid->prefill_info.low_fill_pressure_on_clutch, CoefficientTy::Sliding);
         if (max_trq < abs_input_trq + VEHICLE_CONFIG.engine_drag_torque/10.0 || sd->output_rpm < 150) {

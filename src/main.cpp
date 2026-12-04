@@ -288,28 +288,7 @@ void input_manager(void)
                 default:
                     break;
                 }
-                // Special handling for HFM CAN to trigger saving adaption values after driving and shifting to P
-                if (nullptr != hfm_engine   )
-                {
-                    if (ShifterPosition::P == spos)
-                    {
-                        // Save profile when shifting to P
-                        uint32_t driving_stop_time = GET_CLOCK_TIME();
-                        if (driving_stop_time - driving_start_time >= 10 * 60 * 1000)
-                        {
-                            // Car was driven for 10min or more, save adaption values when shifting to P
-                            hfm_engine->save();
-                            // Reset the driving start time
-                            driving_start_time = 0;
-                        }
-                    }
-                    else{
-                        if (ShifterPosition::D == shifter_pos_last){
-                            // Car is shifting out of D, start driving timer
-                            driving_start_time = GET_CLOCK_TIME();
-                        }
-                    }
-                }
+                
                 shifter_pos_last = spos;
             }
             shifter->update();

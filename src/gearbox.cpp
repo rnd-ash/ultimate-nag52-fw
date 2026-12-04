@@ -1324,34 +1324,41 @@ void Gearbox::controller_loop()
                         {
                             this->target_gear = GearboxGear::Park;
                             last_position = this->shifter_pos;
-                            sol_tcc->isr_disable();
-                            vTaskDelay(5);
-                            if (this->shift_adapter != nullptr)
-                            {
-                                this->shift_adapter->save();
+                            if (this->driving_start_time != 0 && GET_CLOCK_TIME() - this->driving_start_time > 10*60*1000) {
+                              // Only save after 10 mins or more of driving
+                              sol_tcc->isr_disable();
+                              vTaskDelay(5);
+                              if (this->shift_adapter != nullptr)
+                              {
+                                  this->shift_adapter->save();
+                              }
+                              this->tcc->save();
+                              // Save profile
+                              if (ShifterStyle::EWM == shifter->get_shifter_type()) {
+                                  if (ETS_CURRENT_SETTINGS.ewm_save_profile) {
+                                      // We know that the profile is valid based on
+                                      // use selection (EWM button code) - So we don't need to check this
+                                      uint8_t tag = this->current_profile->get_profile_id();
+                                      // By default, we can save, but just check if manual profile without
+                                      // the user wanting to save manual profiles
+                                      bool can_save = true;
+                                      if (tag == PROFILE_IDX_M || tag == PROFILE_IDX_R || tag == PROFILE_IDX_W) {
+                                          can_save = ETS_CURRENT_SETTINGS.ewm_save_profile_manual;
+                                      }
+                                      if (can_save) {
+                                          esp_err_t res = EEPROM::ewm_btn_save_profile(tag);
+                                          if (ESP_OK != res) {
+                                              ESP_LOGW("EWM SAVE", "Profile could not be saved to NVS");
+                                          }
+                                      }
+                                  }
+                              }
+                              if (nullptr != hfm_engine) {
+                                hfm_engine->save();
+                              }
+                              sol_tcc->isr_enable();
                             }
-                            this->tcc->save();
-                            // Save profile
-                            if (ShifterStyle::EWM == shifter->get_shifter_type()) {
-                                if (ETS_CURRENT_SETTINGS.ewm_save_profile) {
-                                    // We know that the profile is valid based on
-                                    // use selection (EWM button code) - So we don't need to check this
-                                    uint8_t tag = this->current_profile->get_profile_id();
-                                    // By default, we can save, but just check if manual profile without
-                                    // the user wanting to save manual profiles
-                                    bool can_save = true;
-                                    if (tag == PROFILE_IDX_M || tag == PROFILE_IDX_R || tag == PROFILE_IDX_W) {
-                                        can_save = ETS_CURRENT_SETTINGS.ewm_save_profile_manual;
-                                    }
-                                    if (can_save) {
-                                        esp_err_t res = EEPROM::ewm_btn_save_profile(tag);
-                                        if (ESP_OK != res) {
-                                            ESP_LOGW("EWM SAVE", "Profile could not be saved to NVS");
-                                        }
-                                    }
-                                }
-                            }
-                            sol_tcc->isr_enable();
+                            this->driving_start_time = 0;
                         }
                         else if (this->shifter_pos == ShifterPosition::N)
                         {
@@ -1374,6 +1381,9 @@ void Gearbox::controller_loop()
                         }
                         else if (this->shifter_pos == ShifterPosition::D || this->shifter_pos == ShifterPosition::N_D)
                         {
+                          if (0 == this->driving_start_time) {
+                            this->driving_start_time = GET_CLOCK_TIME();
+                          }
                             // Some shift levers can be semi broken
                             // and can switch between ND and D randomly whilst in motion
                             // handle that case here by checking current fwd gear first

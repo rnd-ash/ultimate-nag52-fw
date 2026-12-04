@@ -142,7 +142,7 @@ public:
     virtual ShifterStyle get_shifter_type() = 0;
     virtual void set_manual_prof_active(bool manual) {};
     virtual PaddlePosition get_tiptronic_position(void) {
-      return PaddlePosition::None
+      return PaddlePosition::None;
     }
 
 protected:

@@ -253,7 +253,7 @@ void input_manager(void)
             {
                 gearbox->set_profile(prof);
             }
-            PaddlePosition paddle = egs_can_hal->get_paddle_position(100u);
+            PaddlePosition paddle = egs_can_hal->get_paddle_position(500u);
             if (paddle_pos_last != paddle)
             {
                 // Same position is ignored

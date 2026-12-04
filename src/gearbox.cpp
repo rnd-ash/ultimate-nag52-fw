@@ -1501,6 +1501,13 @@ void Gearbox::controller_loop()
                         }
                         if (can_downshift)
                         {
+                          if (sensor_data.kickdown_pressed) {
+                            ESP_LOGI("SHIFT", "Downshift req due to kickdown");
+                          } else if (manual_shift) {
+                            ESP_LOGI("SHIFT", "Downshift req due to Tiptronic/Paddles");
+                          } else {
+                            ESP_LOGI("SHIFT", "Downshift req due to profile map/restriction");
+                          }
                             this->target_gear = prev;
                         }
                     }

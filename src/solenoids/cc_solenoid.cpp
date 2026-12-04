@@ -62,6 +62,12 @@ void ConstantCurrentSolenoid::update_when_reading(uint16_t battery) {
             int32_t d_v = (d * (error - pid[0])) / 1000;
             pid[0] = error;
             trim_pwm = MAX(INT16_MIN, MIN(INT16_MAX, p_v + i_v + d_v));
+            if (this->trim_pwm > 2046.0 || this->trim_pwm < -2046.0) {
+                if (esp_log_timestamp() - this->last_e_log_time > 1000) {
+                    this->last_e_log_time = esp_log_timestamp();
+                    ESP_LOGE("Solenoid", "Solenoid %s Trim runaway (%d)!", this->name, this->trim_pwm);
+                }
+            }
         }
         float mult = ((float)this->current_target / (float)max_current_ma);
         int16_t targ_pwm = MAX(0, (4096.0 * mult));

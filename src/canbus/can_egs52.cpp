@@ -1,8 +1,10 @@
 #include "can_egs52.h"
+#include "MS.h"
 #include "driver/twai.h"
 #include "board_config.h"
 #include "nvs/eeprom_config.h"
 #include "egs_calibration/calibration_structs.h"
+#include <cstdint>
 
 Egs52Can::Egs52Can(const char *name, uint8_t tx_time_ms, uint32_t baud) : EgsBaseCan(name, tx_time_ms, baud) {
     // Set default values
@@ -152,10 +154,18 @@ bool Egs52Can::get_engine_is_limp(const uint32_t expire_time_ms) { // TODO
 
 bool Egs52Can::get_kickdown(const uint32_t expire_time_ms) {
     bool ret  = false;
-    // Only for the CAN shifter
-    EWM_230_EGS52 dest;
-	if (this->ewm_ecu.get_EWM_230(GET_CLOCK_TIME(), expire_time_ms, &dest)) {
-        ret  = dest.KD;
+    uint8_t pedal = this->get_pedal_value(expire_time_ms);
+    // Only check when pedal is valid, and more than 90%
+    if (pedal != 0xFF && pedal > 240) {
+      // Only for the CAN shifter
+      EWM_230_EGS52 dest;
+      if (this->ewm_ecu.get_EWM_230(GET_CLOCK_TIME(), expire_time_ms, &dest)) {
+          ret = dest.KD;
+      }
+      MS_210_EGS52 dest_ms;
+      if (this->ecu_ms.get_MS_210(GET_CLOCK_TIME(), expire_time_ms, &dest_ms)) {
+          ret |= dest_ms.KD_MS;
+      }
     }
     return ret;
 }
@@ -596,7 +606,7 @@ void Egs52Can::set_shifter_position(ShifterPosition pos) {
         case ShifterPosition::SignalNotAvailable:
             gs418.WHST = GS_418h_WHST_EGS52::SNV;
             break;
-        default: 
+        default:
             break;
     }
 }
@@ -792,7 +802,7 @@ void Egs52Can::set_wheel_torque_multi_factor(float ratio) {
 
 /**
  * Parity calculation for torque numbers on GS218 and GS418
- * 
+ *
  * Each torque request member is a struct of 16 bits comprised of the following fields:
  * 1. Toggle bit (1 bit)
  * 2. Max request - bool (1 bit)
@@ -832,7 +842,7 @@ void Egs52Can::tx_frames() {
         toggle = !toggle;
     }
     time_to_toggle = !time_to_toggle;
-    
+
     // Now set CVN Counter (Increases every frame)
     gs_218tx.FEHLER = cvn_counter;
     cvn_counter++;

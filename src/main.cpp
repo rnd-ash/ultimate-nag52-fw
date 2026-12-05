@@ -239,7 +239,6 @@ inline void set_start_enable(void)
 
 void input_manager(void)
 {
-    PaddlePosition paddle_pos_last = PaddlePosition::None;
     PaddlePosition shifter_pos_last = PaddlePosition::None;
     while (1)
     {
@@ -252,27 +251,6 @@ void input_manager(void)
             {
                 gearbox->set_profile(prof);
             }
-            PaddlePosition paddle = egs_can_hal->get_paddle_position(500u);
-            if (paddle_pos_last != paddle)
-            {
-                // Same position is ignored
-                // Process last request of the user
-                switch (paddle)
-                {
-                case PaddlePosition::Plus:
-                    gearbox->inc_gear_request();
-                    break;
-                case PaddlePosition::Minus:
-                    gearbox->dec_gear_request();
-                    break;
-                default:
-                    break;
-                }
-                paddle_pos_last = paddle;
-            }
-
-
-
             PaddlePosition shifter_pos = shifter->get_tiptronic_position();
             if (shifter_pos != shifter_pos_last)
             {

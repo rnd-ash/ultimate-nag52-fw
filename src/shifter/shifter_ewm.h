@@ -36,7 +36,6 @@ private:
 
 	ShifterPosition tx_pos = ShifterPosition::SignalNotAvailable;
 	PaddlePosition tx_tiptronic = PaddlePosition::None;
-
 };
 
 #endif // SHIFTER_EWM_H

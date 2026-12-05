@@ -90,15 +90,17 @@ void ShifterEwm::set_manual_prof_active(bool manual) {
 
 void ShifterEwm::update(void)
 {
+  PaddlePosition can_paddle_pos = PaddlePosition::SNV;
   if (nullptr != egs_can_hal) {
 		this->tx_pos = egs_can_hal->internal_can_shifter_get_shifter_position(expire_time_ms);
+		can_paddle_pos = egs_can_hal->get_paddle_position(expire_time_ms);
 		set_program_button_pressed(egs_can_hal->get_profile_btn_press(expire_time_ms), egs_can_hal->get_profile_switch_pos(expire_time_ms));
 	}
 
-  if (this->tx_pos == ShifterPosition::PLUS) {
+  if (this->tx_pos == ShifterPosition::PLUS || can_paddle_pos == PaddlePosition::Plus) {
     this->tx_tiptronic = PaddlePosition::Plus;
     this->tx_pos = ShifterPosition::D;
-  } else if (this->tx_pos == ShifterPosition::MINUS) {
+  } else if (this->tx_pos == ShifterPosition::MINUS || can_paddle_pos == PaddlePosition::Minus) {
     this->tx_tiptronic = PaddlePosition::Minus;
     this->tx_pos = ShifterPosition::D;
   } else {

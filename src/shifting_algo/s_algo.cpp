@@ -183,9 +183,7 @@ calc_mod:
     }
     else {
         uint16_t mod_with_freewheeling = this->calc_mod_with_filling_trq_and_freewheeling(targ_spc);
-        // Pass the RAW filling pressure: calc_mod_min_abs_trq adds
-        // release_spring_on_clutch itself, and targ_spc already includes it.
-        uint16_t uVar3 = this->calc_mod_min_abs_trq(high_fill_p);
+        uint16_t uVar3 = this->calc_mod_min_abs_trq(targ_spc);
         this->mod_sol_pressure = MAX(mod_with_freewheeling, uVar3);
     }
     return ret;

@@ -31,6 +31,7 @@ private:
 	uint8_t range_restriction = 0;
 	bool tiptronic_input = false;
 	uint32_t tiptronic_input_ts = 0;
+	bool tiptronic_down = false;
 	
 
 	ShifterPosition tx_pos = ShifterPosition::SignalNotAvailable;

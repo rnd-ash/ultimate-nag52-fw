@@ -104,6 +104,67 @@ void ShifterEwm::update(void)
   } else {
     this->tx_tiptronic = PaddlePosition::None;
   }
+
+  // Tiptronic -> Range selection
+  if (!this->manual_prog) {
+    if ((this->tx_tiptronic == PaddlePosition::Plus || this->tx_tiptronic == PaddlePosition::Minus) && this->tx_pos == ShifterPosition::D) {
+      // On first press - Disregard +/- requests, and dec/inc the range selection
+      if (!this->tiptronic_down) {
+        this->tiptronic_down = true;
+        this->tiptronic_input_ts = GET_CLOCK_TIME();
+        if (this->tx_tiptronic == PaddlePosition::Minus) {
+          // Decrease range restriction
+          if (this->range_restriction != 0) {
+            this->range_restriction = MAX(1, this->range_restriction - 1);
+          } else {
+            // 0 meaning it wasn't active, so activate it at 4th gear
+            this->range_restriction = 4;
+          }
+          this->tx_tiptronic = PaddlePosition::None;
+        } else if (this->tx_tiptronic == PaddlePosition::Plus) {
+          // Increase range restriction
+          if (this->range_restriction != 0) {
+            this->range_restriction += 1;
+            if (this->range_restriction == 5) { // 5th gear so disable it
+              this->range_restriction = 0;
+            }
+            this->tx_tiptronic = PaddlePosition::None;
+          } else {
+            // Not range restriction but + was tapped, this is an upshift hint to the gearbox
+            // Allow it to pass through
+            this->tiptronic_down = false;
+          }
+        }
+      } else {
+        // Tiptronic held (still) - Don't dec/inc range restriction, but do not transmit tiptronic status
+        this->tx_tiptronic = PaddlePosition::None;
+      }
+    } else {
+      this->tiptronic_down = false;
+    }
+    if (this->range_restriction != 0) {
+      // Replace 'D' with range restriction mode
+      switch(this->range_restriction) {
+        case 1:
+          this->tx_pos = ShifterPosition::ONE;
+          break;
+        case 2:
+          this->tx_pos = ShifterPosition::TWO;
+          break;
+        case 3:
+          this->tx_pos = ShifterPosition::THREE;
+          break;
+        case 4:
+          this->tx_pos = ShifterPosition::FOUR;
+          break;
+        default:
+          this->range_restriction = 0;
+          break;
+      }
+    }
+  } else {
+    this->tiptronic_down = false;
+  }
 }
 
 PaddlePosition ShifterEwm::get_tiptronic_position(void) {

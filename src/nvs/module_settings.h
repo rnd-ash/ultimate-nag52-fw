@@ -153,6 +153,18 @@ typedef struct {
     //
     // UNIT: RPM
     uint16_t kickdown_rearm_rpm_offset;
+    // Standard mode - Enable dynamic RPM adder to shift points
+    //
+    // Disabling will result in the gearbox following the S profile shift maps exactly
+    bool s_dynamics;
+    // Comfort mode - Enable dynamic RPM adder to shift points
+    //
+    // Disabling will result in the gearbox following the C profile shift maps exactly
+    bool c_dynamics;
+    // Agility mode - Enable dynamic RPM adder to shift points
+    //
+    // Disabling will result in the gearbox following the A profile shift maps exactly
+    bool a_dynamics;
 } __attribute__ ((packed)) SBS_MODULE_SETTINGS;
 
 const SBS_MODULE_SETTINGS SBS_DEFAULT_SETTINGS = {
@@ -168,7 +180,10 @@ const SBS_MODULE_SETTINGS SBS_DEFAULT_SETTINGS = {
     .en_trq_req_4_3 = true,
     .en_trq_req_5_4 = true,
     .redline_offset_auto_upshift = 100,
-    .kickdown_rearm_rpm_offset = 500
+    .kickdown_rearm_rpm_offset = 500,
+    .s_dynamics = true,
+    .c_dynamics = true,
+    .a_dynamics = true
 
 };
 
@@ -463,7 +478,7 @@ typedef struct {
     // Shift pressure ramp (In mBar/20ms)
     uint16_t spc_ramp_apply;
     // Clutch speed threshold to determine if the
-    // garage shift was completed OK 
+    // garage shift was completed OK
     uint16_t completed_rpm;
     // Clutch speed threshold to proceed from apply to synchronization,
     // when not applying the accelerator
@@ -471,7 +486,7 @@ typedef struct {
     // Clutch speed threshold to proceed from apply to synchronization,
     // when applying the accelerator
     uint16_t sync_rpm_with_accel;
-    
+
 } __attribute__ ((packed)) GAR_MODULE_SETTINGS;
 
 const GAR_MODULE_SETTINGS GAR_DEFAULT_SETTINGS = {

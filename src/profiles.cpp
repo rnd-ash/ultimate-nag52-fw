@@ -134,27 +134,30 @@ bool AgilityProfile::should_upshift(GearboxGear current_gear, SensorData* sensor
     if (this->upshift_table != nullptr) { // TEST TABLE
         // RPM where we will upshift based on the current load
         uint16_t upshift_map_val = this->upshift_table->get_value(sensors->pedal_pos/2.5, (float)current_gear);
-        // Add some extra RPM for catalyst warm up (+1000RPM at -10C, negated at 40C and higher)
-        upshift_map_val += interpolate_float(sensors->atf_temp, 1000, 0, -10, 40, InterpType::Linear);
-        int time_since_last_shift = GET_CLOCK_TIME() - sensors->last_shift_time; // ms
-        // Increase the threshold higher RPMs closer to shift
-        // (Inverted since raw values are time SINCE shift)
-        upshift_map_val += interpolate_float(time_since_last_shift, 0, 1500, 5000, 0, InterpType::Linear);
-        int mmax = sensors->max_torque;
-        if (0 != mmax) {
-            // Score of 0-1
-            float engine_load_percent = (float)MAX(0, sensors->converted_driver_torque) / (float)sensors->max_torque;
-            upshift_map_val += interpolate_float(engine_load_percent, 1000, 0, 0.8, 0.2, InterpType::Linear);
-        }
-        if (sensors->pedal_pos != 0) {
-            int dt = GET_CLOCK_TIME() - this->last_pedal_off_time;
-            upshift_map_val += interpolate_float(dt, 3000, 0, 1000, 5000, InterpType::Linear);
-        }
         bool can_upshift = sensors->input_rpm > upshift_map_val;
-        if (sensors->pedal_pos == 0 || sensors->pedal_delta_per_second < -5) {
-            can_upshift = false;
+        if (SBS_CURRENT_SETTINGS.a_dynamics) {
+            // Add some extra RPM for catalyst warm up (+1000RPM at -10C, negated at 40C and higher)
+            upshift_map_val += interpolate_float(sensors->atf_temp, 1000, 0, -10, 40, InterpType::Linear);
+            int time_since_last_shift = GET_CLOCK_TIME() - sensors->last_shift_time; // ms
+            // Increase the threshold higher RPMs closer to shift
+            // (Inverted since raw values are time SINCE shift)
+            upshift_map_val += interpolate_float(time_since_last_shift, 0, 1500, 5000, 0, InterpType::Linear);
+            int mmax = sensors->max_torque;
+            if (0 != mmax) {
+                // Score of 0-1
+                float engine_load_percent = (float)MAX(0, sensors->converted_driver_torque) / (float)sensors->max_torque;
+                upshift_map_val += interpolate_float(engine_load_percent, 1000, 0, 0.8, 0.2, InterpType::Linear);
+            }
+            if (sensors->pedal_pos != 0) {
+                int dt = GET_CLOCK_TIME() - this->last_pedal_off_time;
+                upshift_map_val += interpolate_float(dt, 3000, 0, 1000, 5000, InterpType::Linear);
+            }
+            can_upshift = sensors->input_rpm > upshift_map_val;
+            if (sensors->pedal_pos == 0 || sensors->pedal_delta_per_second < -5) {
+                can_upshift = false;
+            }
+            if (sensors->brake_pressed) { can_upshift = false; }
         }
-        if (sensors->brake_pressed) { can_upshift = false; }
         return can_upshift;
     } else {
         return false;
@@ -349,29 +352,31 @@ bool StandardProfile::should_upshift(GearboxGear current_gear, SensorData* senso
     if (this->upshift_table != nullptr) { // TEST TABLE
         // RPM where we will upshift based on the current load
         uint16_t upshift_map_val = this->upshift_table->get_value(sensors->pedal_pos/2.5, (float)current_gear);
-        // Add some extra RPM for catalyst warm up (+1000RPM at -10C, negated at 40C and higher)
-        upshift_map_val += interpolate_float(sensors->atf_temp, 1000, 0, -10, 40, InterpType::Linear);
-        int time_since_last_shift = GET_CLOCK_TIME() - sensors->last_shift_time; // ms
-        // Increase the threshold higher RPMs closer to shift
-        // (Inverted since raw values are time SINCE shift)
-        upshift_map_val += interpolate_float(time_since_last_shift, 0, 1000, 5000, 0, InterpType::Linear);
-        int mmax = sensors->max_torque;
-        if (0 != mmax) {
-            // Score of 0-1
-            float engine_load_percent = (float)MAX(0, sensors->converted_driver_torque) / (float)sensors->max_torque;
-            upshift_map_val += interpolate_float(engine_load_percent, 1000, 0, 0.8, 0.2, InterpType::Linear);
-        }
-        if (sensors->pedal_pos != 0) {
-            int dt = GET_CLOCK_TIME() - this->last_pedal_off_time;
-            upshift_map_val += interpolate_float(dt, 3000, 0, 1000, 5000, InterpType::Linear);
-        }
-
-
         bool can_upshift = sensors->input_rpm > upshift_map_val;
-        if (sensors->pedal_pos == 0 || sensors->pedal_delta_per_second < -5) {
-            can_upshift = false;
+        if (SBS_CURRENT_SETTINGS.s_dynamics) {
+            // Add some extra RPM for catalyst warm up (+1000RPM at -10C, negated at 40C and higher)
+            upshift_map_val += interpolate_float(sensors->atf_temp, 1000, 0, -10, 40, InterpType::Linear);
+            int time_since_last_shift = GET_CLOCK_TIME() - sensors->last_shift_time; // ms
+            // Increase the threshold higher RPMs closer to shift
+            // (Inverted since raw values are time SINCE shift)
+            upshift_map_val += interpolate_float(time_since_last_shift, 0, 1000, 5000, 0, InterpType::Linear);
+            int mmax = sensors->max_torque;
+            if (0 != mmax) {
+                // Score of 0-1
+                float engine_load_percent = (float)MAX(0, sensors->converted_driver_torque) / (float)sensors->max_torque;
+                upshift_map_val += interpolate_float(engine_load_percent, 1000, 0, 0.8, 0.2, InterpType::Linear);
+            }
+            if (sensors->pedal_pos != 0) {
+                int dt = GET_CLOCK_TIME() - this->last_pedal_off_time;
+                upshift_map_val += interpolate_float(dt, 3000, 0, 1000, 5000, InterpType::Linear);
+            }
+
+            can_upshift = sensors->input_rpm > upshift_map_val;
+            if (sensors->pedal_pos == 0 || sensors->pedal_delta_per_second < -5) {
+                can_upshift = false;
+            }
+            if (sensors->brake_pressed) { can_upshift = false; }
         }
-        if (sensors->brake_pressed) { can_upshift = false; }
         return can_upshift;
     } else {
         return false;

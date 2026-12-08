@@ -1462,7 +1462,7 @@ void Gearbox::controller_loop()
                         winter == this->current_profile) &&
                         this->actual_gear != GearboxGear::Fifth && // Already checked if in FWD gear
                         !this->ask_upshift &&
-                        this->engine_spd_flt > this->engine_spd_flt_prev
+                        this->engine_spd_flt >= this->engine_spd_flt_prev
                     ) {
                         GearChange change = GearChange::_1_2;
                         if (this->actual_gear == GearboxGear::Second) {
@@ -1473,11 +1473,11 @@ void Gearbox::controller_loop()
                             change = GearChange::_4_5;
                         }
                         int cycles_to_shift = ShiftHelpers::total_time_crossover_shift(this->pressure_mgr, this->shift_adapter, change, abs(sensor_data.input_torque), sensor_data.input_rpm);
-                        int delta_est = (this->engine_spd_flt - this->engine_spd_flt_prev) / 10; // Per 20ms cycle
-                        int est_rpm_when_shifting = (this->engine_spd_flt/10) + (delta_est * cycles_to_shift);
+                        int delta_est = (this->engine_spd_flt - this->engine_spd_flt_prev); // Per 20ms cycle (10x - see below for div)
+                        int est_rpm_when_shifting = (this->engine_spd_flt/10) + ((delta_est * cycles_to_shift)/10);
                         if (
-                            est_rpm_when_shifting > this->redline_rpm - SBS_CURRENT_SETTINGS.redline_offset_auto_upshift &&
-                            sensor_data.pedal_pos > 50
+                            est_rpm_when_shifting >= this->redline_rpm - SBS_CURRENT_SETTINGS.redline_offset_auto_upshift &&
+                            sensor_data.pedal_pos >= 50
                         ) {
                             this->ask_upshift = true;
                         }
@@ -1827,8 +1827,14 @@ void Gearbox::process_acceleration() {
 
 void Gearbox::process_motor_spd_filtered() {
     if (UINT16_MAX != sensor_data.engine_rpm) {
-        this->engine_spd_flt_prev = this->engine_spd_flt;
-        this->engine_spd_flt = first_order_filter(8, sensor_data.engine_rpm*10, engine_spd_flt);
+        if (!shifting) {
+            this->engine_spd_flt_prev = this->engine_spd_flt;
+            this->engine_spd_flt = first_order_filter(8, sensor_data.engine_rpm*10, engine_spd_flt);
+        } else {
+            // Shifting - Don't update the filter, this way engine RPM won't lag behind after upshifts
+            this->engine_spd_flt = sensor_data.engine_rpm*10;
+            this->engine_spd_flt_prev = this->engine_spd_flt;
+        }
     }
 }
 

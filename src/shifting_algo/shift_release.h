@@ -26,7 +26,6 @@ private:
     uint16_t cycles_mod_hold_sync = 0;
 
     float loss_torque_tmp = 0;
-    uint16_t torque_adder = 0;
 
     float calculate_freeing_trq_multiplier();
     void phase_fill_release_spc();
@@ -39,7 +38,7 @@ private:
     int16_t calc_release_clutch_p_signed(int trq, CoefficientTy coef);
     uint16_t calc_threshold_rpm_2();
     uint16_t calc_cycles_mod_phase1();
-    uint16_t calc_cycles_mod_phase2();   
+    uint16_t calc_cycles_mod_phase2();
     float spc_ramp_val = 0;
     float overlap_torque = 0;
     float freeing_torque_multi = 1.0;
@@ -47,7 +46,7 @@ private:
 
     int spc_step_adder = 0;
     int spc_wait_adder = 0;
-    
+
 };
 
 #endif

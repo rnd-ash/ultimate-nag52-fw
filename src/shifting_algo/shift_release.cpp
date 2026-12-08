@@ -508,7 +508,7 @@ const uint8_t momentum_factors[8] = { 100, 100, 100, 100, 80, 80, 100, 100 }; //
 
 uint16_t ReleasingShift::calc_sync_mod_pressure() {
     // Freeing torque factored with momentum
-    float raw = MAX(0, abs_input_trq + this->correction_trq + this->torque_adder);
+    float raw = MAX(0, abs_input_trq + this->correction_trq + this->trq_adder);
     float freeing = (this->freeing_trq * momentum_factors[sid->inf.map_idx]) / 100.0;
 
     float tmp = ((pm->release_coefficient() * (float)this->trq_at_apply_clutch) / pm->sliding_coefficient());

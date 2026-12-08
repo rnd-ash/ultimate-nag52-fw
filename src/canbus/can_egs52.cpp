@@ -158,10 +158,10 @@ bool Egs52Can::get_kickdown(const uint32_t expire_time_ms) {
     // Only check when pedal is valid, and more than 90%
     if (pedal != 0xFF && pedal > 240) {
       // Only for the CAN shifter
-      EWM_230_EGS52 dest;
-      if (this->ewm_ecu.get_EWM_230(GET_CLOCK_TIME(), expire_time_ms, &dest)) {
-          ret = dest.KD;
-      }
+      //EWM_230_EGS52 dest;
+      //if (this->ewm_ecu.get_EWM_230(GET_CLOCK_TIME(), expire_time_ms, &dest)) {
+      //    ret = dest.KD;
+      //}
       MS_210_EGS52 dest_ms;
       if (this->ecu_ms.get_MS_210(GET_CLOCK_TIME(), expire_time_ms, &dest_ms)) {
           ret |= dest_ms.KD_MS;

@@ -102,6 +102,7 @@ uint8_t ShiftingAlgorithm::step(
         // Only if we are continuing the same phase (Stuck)
         // do we override with this
         if (step_res == STEP_RES_CONTINUE) {
+            ESP_LOGW("SHIFT", "Phase %d timed out, forcing next phase", phase_id);
             step_res = STEP_RES_NEXT;
         }
     }

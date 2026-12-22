@@ -297,10 +297,10 @@ uint8_t ReleasingShift::phase_fill_release_mpc() {
     }
     else if (3 == this->subphase_mod) {
         // Reducing until off clutch releases
-        float x1 = interpolate_float(sid->chars.target_shift_time, 5.0, 10.0, 500, 100, InterpType::Linear);
+        float loss_per_step = interpolate_float(sid->chars.target_shift_time, 1.0, 2.5, 500, 100, InterpType::Linear);
         // Fixed value addition
-        float x2 = interpolate_float(sid->chars.target_shift_time, 1.0, 2.0, 500, 100, InterpType::Linear);
-        float reduction = this->calculate_freeing_trq_multiplier() * (x2 + (x1*(float)this->loss_torque_tmp)/100.0);
+        float weight = interpolate_float(sid->chars.target_shift_time, 5.0, 10.0, 500, 100, InterpType::Linear);
+        float reduction = this->calculate_freeing_trq_multiplier() * (loss_per_step * 2 + (weight*(float)this->loss_torque_tmp)/100.0);
         this->loss_torque_tmp += reduction/10.0;
         this->loss_torque = this->loss_torque_tmp / 2.0;
 
@@ -552,7 +552,7 @@ float ReleasingShift::calculate_freeing_trq_multiplier() {
         if (sd->pedal_delta_per_second < 0) {
             output = 1.0;
         } else {
-            output = interpolate_float(sd->pedal_delta_per_second, 1.0, 2.5, 50, 300, InterpType::Linear);
+            output = interpolate_float(sd->pedal_delta_per_second, 1.0, 2.5, 20, 300, InterpType::Linear);
         }
         if (manual == sid->profile) {
             output = MIN(2.5, output * 1.25);

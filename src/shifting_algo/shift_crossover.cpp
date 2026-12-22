@@ -299,6 +299,7 @@ uint8_t CrossoverShift::phase_overlap() {
         this->p_apply_overlap_begin = this->p_apply_clutch + centrifugal_force_on_clutch;
         this->timer_shift = ShiftHelpers::cycles_crossover_overlap(sid->change, abs_input_trq, sd->input_rpm);
         this->subphase_shift += 1;
+        calculate_dynamic_inertia(); // First time to arm the filter
     }
     if (!this->upshifting) {
         this->calculate_accel_trq_corr();

@@ -1804,10 +1804,10 @@ bool Gearbox::calcGearFromRatio(bool is_reverse)
 
 void Gearbox::process_acceleration() {
     if (UINT16_MAX != sensor_data.output_rpm) {
-        int wheel_spd_now = (((float)sensor_data.output_rpm*100) / this->diff_ratio_f);
+        float wheel_spd_now = ((float)sensor_data.output_rpm) / this->diff_ratio_f;
         // Rpm -> Rps = RPM/60
         // Rps -> Rp/cycle = Rps/50
-        int wheel_delta = ((int)this->wheel_spd-(int)this->wheel_spd_prev);
+        int wheel_delta = ((int)wheel_spd_now-(int)this->wheel_spd_prev);
         int wheel_accel_m = (wheel_delta * (int)VEHICLE_CONFIG.wheel_circumference)/300; // mm/sec delta
         // Rotate values
         this->wheel_spd_prev = this->wheel_spd;

@@ -301,7 +301,7 @@ uint8_t ReleasingShift::phase_fill_release_mpc() {
         // Fixed value addition
         float weight = interpolate_float(sid->chars.target_shift_time, 5.0, 10.0, 500, 100, InterpType::Linear);
         float reduction = this->calculate_freeing_trq_multiplier() * (loss_per_step * 2 + (weight*(float)this->loss_torque_tmp)/100.0);
-        this->loss_torque_tmp += reduction/10.0;
+        this->loss_torque_tmp += reduction;
         this->loss_torque = this->loss_torque_tmp / 2.0;
 
         this->trq_at_release_clutch = (((int)this->abs_input_trq - (int)this->freeing_trq) + this->trq_adder) - (int)this->loss_torque;

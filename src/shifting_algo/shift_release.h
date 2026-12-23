@@ -2,6 +2,7 @@
 #define __SHIFT_RELEASE_H__
 
 #include "s_algo.h"
+#include <cstdint>
 
 class ReleasingShift : public ShiftingAlgorithm {
 public:
@@ -46,6 +47,10 @@ private:
 
     int spc_step_adder = 0;
     int spc_wait_adder = 0;
+
+    uint32_t trq_req_max_trq_on_clutch = 0;
+    uint32_t trq_req_max_trq_off_clutch = 0;
+    bool trq_req_protection_active = false;
 
 };
 

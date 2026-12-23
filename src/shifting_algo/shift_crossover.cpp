@@ -354,22 +354,10 @@ uint8_t CrossoverShift::phase_overlap() {
 
 uint16_t CrossoverShift::get_trq_adder_map_val() {
     float map_val = pm->find_decent_adder_torque(sid->change, this->abs_input_trq, sd->output_rpm);
-    if (upshifting) {
-        if (sid->profile == manual) {
-            map_val *= 1.25;
-        } else if (sid->chars.extra_speed) {
-            map_val *= 1.5;
-        }
-    } else {
-        // So dynamic downshifts feel nicer
-        if (sid->manual_shift) {
-            map_val *= 1.25;
-        }
-        if (sid->profile == manual) {
-            map_val *= 1.25;
-        } else if (sid->chars.extra_speed) {
-            map_val *= 1.5;
-        }
+    if (sid->profile == manual) {
+        map_val *= 1.1;
+    } else if (sid->chars.extra_speed) {
+        map_val *= 1.25;
     }
     // Correct based on acceleration (Ordering is important here)
     if (upshifting) {

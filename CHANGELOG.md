@@ -4,6 +4,33 @@ This firmware contains initial EGS52 calibration data. You will need to select t
 `TCU Program settings -> CAL`
 You can see [here](https://docs.ultimate-nag52.net/en/gettingstarted/configuration/calibration) for an explanation on calibration settings
 
+# 27/12/26
+
+## Added
+
+* Range restriction mode for CAN shifters. In Automatic profiles, tapping minus will, like the original EGS, lower the maximum gear allowed. Tapping plus will increase the maximum gear the TCU is allowed to shift up to. 
+* Log shift phase timeout (@cipher982)
+* Log when solenoid trim PID runs away
+* Log reason for downshifting
+* Added settings to Shift settings to disable S/A/C dynamic shift points, so shift points will follow map values exactly.
+* Implement CAN Start signal for EGS51 cars that require it
+* Add gearbox temperature to CAN outputs for EGS51 (@quiteunhappy)
+
+## Changed
+* Raise minimum modulating pressure to 1500mBar for ALL vehicles
+* TCC prefilling and PID fixes (@VladLupashevskyi)
+* Improve redline predictions for forced upshifts
+* Increase the rate of torque loss when downshifting under load to increase shift speed
+* Allow torque adder to grow during upshifts rather than being clamped to MIN
+* Unify paddle and tiptronic shifter logic
+* Add a 10 minute timer for adaptation (Based on the original code for HFM engines). Adaptations can only be saved after a 10 minute or longer drive. This is to prevent repeated cold drives causing poor adaptations
+
+## Fixed
+* Fixed CUSTOMCAN coolant temperature value
+* Keep TCC ISR disabled when saving last used gearbox profile to prevent potential TCU crash on shifting to P (@cipher982)
+* EGS52 CAN Kickdown signal processing
+* Prevent a poor parking lock signal alone from cancelling shifts
+
 # 25/10/26
 
 ## Added

@@ -146,7 +146,7 @@ uint8_t ReleasingShift::step_internal(
         } else {
             this->torque_req_val = 0;
         }
-        this->torque_req_out = this->torque_req_val;
+        this->torque_req_out = MAX(this->torque_req_out, this->torque_req_val);
     }
 
     if (sid->trq_req_en) {

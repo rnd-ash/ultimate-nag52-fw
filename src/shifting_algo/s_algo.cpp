@@ -1,6 +1,7 @@
 #include "s_algo.h"
 #include <egs_calibration/calibration_structs.h>
 #include "adaptation/shift_adaptation.h"
+#include "common_structs.h"
 #include "esp_log_level.h"
 #include "nvs/module_settings.h"
 #include "shifting_algo/shift_flags.h"
@@ -64,7 +65,11 @@ uint8_t ShiftingAlgorithm::step(
     this->sd = sd;
 
     if (this->first_run) {
-        this->first_order_pump_trq_filter = (sd->tcc_trq_multiplier* 100 * sd->pump_torque);
+        float engine_trq = abs(sd->indicated_torque - sid->tcc->get_measured_stationary_trq());
+        float tcc_trq = (sd->tcc_trq_multiplier * (float)sd->pump_torque);
+        tcc_trq = (tcc_trq + engine_trq) - sd->pump_torque;
+        this->first_order_pump_trq_filter = tcc_trq;
+
         this->old_engine_rpm = sd->engine_rpm;
         this->old_input_trq = sd->input_torque;
         this->first_run = false;
@@ -86,7 +91,7 @@ uint8_t ShiftingAlgorithm::step(
     }
     this->filling_torque = MAX(abs_input_torque, VEHICLE_CONFIG.engine_drag_torque/10.0);
     // Continuously check shift flags
-    ShiftHelpers::calc_shift_flags(this->sid, this->sd, this->phase_id == 0);
+    ShiftHelpers::calc_shift_flags(this->sid, this->sd, this->phase_id == 0, sid->manual_shift);
 
     // Sequence the inner shift logic
     uint8_t step_res = this->step_internal(stationary, is_upshift);
@@ -97,6 +102,7 @@ uint8_t ShiftingAlgorithm::step(
         // Only if we are continuing the same phase (Stuck)
         // do we override with this
         if (step_res == STEP_RES_CONTINUE) {
+            ESP_LOGW("SHIFT", "Phase %d timed out, forcing next phase", phase_id);
             step_res = STEP_RES_NEXT;
         }
     }
@@ -150,6 +156,7 @@ uint8_t ShiftingAlgorithm::phase_bleed(PressureManager* pm) {
             this->timer_mod += 1;
         }
         this->p_apply_clutch = sid->SPC_MAX;
+        sid->tcc->shift_start(this->upshifting, this->is_release_shift());
     }
     if (1 == this->subphase_mod) {
         // End of phase!
@@ -177,9 +184,7 @@ calc_mod:
     }
     else {
         uint16_t mod_with_freewheeling = this->calc_mod_with_filling_trq_and_freewheeling(targ_spc);
-        // Pass the RAW filling pressure: calc_mod_min_abs_trq adds
-        // release_spring_on_clutch itself, and targ_spc already includes it.
-        uint16_t uVar3 = this->calc_mod_min_abs_trq(high_fill_p);
+        uint16_t uVar3 = this->calc_mod_min_abs_trq(targ_spc);
         this->mod_sol_pressure = MAX(mod_with_freewheeling, uVar3);
     }
     return ret;
@@ -189,7 +194,6 @@ uint8_t ShiftingAlgorithm::phase_maxp(SensorData* sd) {
     uint8_t ret = STEP_RES_CONTINUE;
     uint16_t targ_mpc = this->max_p_mod_pressure();
     if (0 == this->subphase_shift) {
-        sid->tcc->shift_end();
         this->timer_emergency = -1; // Disable emergency timer for this and end phase
         // Var set
         this->timer_shift = 5; // 100ms for ramp
@@ -202,6 +206,7 @@ uint8_t ShiftingAlgorithm::phase_maxp(SensorData* sd) {
             ret = STEP_RES_NEXT;
             // End of max pressure (Shut of shift valve)
             pm->set_shift_circuit(sid->inf.shift_circuit, false);
+            sid->tcc->shift_end();
         }
     }
     this->shift_sol_pressure = this->correct_shift_shift_pressure(this->p_apply_clutch);
@@ -414,6 +419,14 @@ short ShiftingAlgorithm::calc_correction_trq(ShiftStyle style, short momentum) {
         d = 0;
         break;
     }
+
+    if (ShiftStyle::Crossover_Up == style) {
+        if (sid->ptr_r_clutch_speeds->off_clutch_speed < CRS_CURRENT_SETTINGS.clutch_stationary_rpm && sid->change == GearChange::_1_2 && sd->atf_temp > 20) {
+            i = 0;
+            d = 0;
+        }
+    }
+
     int16_t error = ((int16_t)sd->input_rpm - this->target_turbine_speed);
 
     int32_t p_v = (p * error) / 1000;
@@ -439,13 +452,19 @@ short ShiftingAlgorithm::calc_correction_trq(ShiftStyle style, short momentum) {
             int div = MAX(this->pid_count, 20);
             int adder = (inertia*error) / (div*20);
             this->trq_adapt_rpm += adder;
-            // Check if min torque is reached (Release shift only) (TODO)
+            // Check if min torque is reached
             if ((((int)abs_input_trq + this->trq_adder) - this->freeing_trq) - this->loss_torque < this->release_minimum_mod_reduction_trq) {
                 trq_adapt_below_min_trq |= true;
             }
 
         } else {
-            if (this->p_apply_clutch < sid->SPC_MAX) {
+            int last_filling_p = this->p_apply_overlap_begin - this->centrifugal_force_on_clutch;
+            if (this->p_apply_clutch <= last_filling_p) {
+                // Pressure fell below filling pressure, problem is with filling pressure!
+                trq_adapt_below_min_trq |= true;
+            }
+
+            if (this->p_apply_clutch < sid->SPC_MAX && pid_count < 40) {
                 this->pid_count += 1;
                 int div = MAX(this->pid_count, 20);
                 int adder = (inertia*error) / (div*20);
@@ -493,40 +512,17 @@ void ShiftingAlgorithm::adaptation_step() {
 
     // Fill pressure adaptation (Done for all algorithms)
 
-    // Boundary conditions (Every cycle)
-    int tcc_trq = ((sd->tcc_trq_multiplier*100) * sd->pump_torque); // 100x real value
-    if ((sid->shift_flags & SHIFT_FLAG_COAST_54_43) != 0) {
-        this->first_order_pump_trq_filter = first_order_filter(2, tcc_trq, this->first_order_pump_trq_filter);
-    } else {
-        this->first_order_pump_trq_filter = first_order_filter(10, tcc_trq, this->first_order_pump_trq_filter);
-    }
-    if (this->timer_p_adapt > 0) {
-        this->timer_p_adapt -= 1;
-    }
+    //float engine_trq = abs(sd->indicated_torque - sid->tcc->get_measured_stationary_trq());
+    float tcc_trq = (sd->tcc_trq_multiplier * (float)sd->pump_torque) * 100;
+    //tcc_trq = (tcc_trq + engine_trq) - sd->pump_torque;
+    //int tcc_trq_mul = tcc_trq * 100;
 
-    if (this->do_fill_pressure_adaptation) {
-        if (abs_input_trq > this->adapting_trq_limit && this->phase_id < 3) {
-            this->do_fill_pressure_adaptation = false;
-            ESP_LOGI("ADAPT", "Pressure adapt cancelled (Engine torque too high) %d > %d", abs_input_trq, this->adapting_trq_limit);
-        }
-        bool rpm_in_range = (sd->input_rpm <= sd->engine_rpm+10 && upshifting) || (sd->engine_rpm <= sd->input_rpm+10 && !upshifting);
-        if (
-            !rpm_in_range
-        ) {
-            ESP_LOGI("ADAPT", "Pressure adapt cancelled (Engine/Input RPM delta too high)");
-            this->do_fill_pressure_adaptation = false;
-        }
-        if (sd->engine_rpm > ADP_CURRENT_SETTINGS.max_input_rpm) {
-            ESP_LOGI("ADAPT", "Pressure adapt cancelled (Engine RPM too high)");
-            this->do_fill_pressure_adaptation = false;
-        }
-        if (this->torque_jumped) {
-            this->do_fill_pressure_adaptation = false;
-        }
-        if (!this->do_fill_pressure_adaptation) {
-            this->fill_pressure_adaptation_stage = 4; // Jump to analysis if cancelled early
-        }
+    if ((sid->shift_flags & SHIFT_FLAG_COAST_54_43) != 0) {
+        this->first_order_pump_trq_filter = first_order_filter(2, tcc_trq, this->first_order_pump_trq_filter*100);
+    } else {
+        this->first_order_pump_trq_filter = first_order_filter(8, tcc_trq, this->first_order_pump_trq_filter*100);
     }
+    this->first_order_pump_trq_filter /= 100.0;
     // Stages
     if (0 == fill_pressure_adaptation_stage) {
         // Init (Same base conditions)
@@ -551,43 +547,41 @@ void ShiftingAlgorithm::adaptation_step() {
         // Waiting for clutch release
         if (sid->ptr_r_clutch_speeds->off_clutch_speed > 100) {
             fill_pressure_adaptation_stage = 2;
-            timer_p_adapt = 0; // Dead time (Set to 0 on EGS52)
+            this->timer_p_adapt = 1; // Stabilization first (1 cycle)
+            this->adapting_p_adapt_trq = 0;
+            this->p_adapting_turbine_spd_start = sd->input_rpm;
         }
     } else if (2 == fill_pressure_adaptation_stage && this->do_fill_pressure_adaptation) {
-        // Waiting for dead time to expire
-        if (sid->ptr_r_clutch_speeds->off_clutch_speed < 100) {
-            fill_pressure_adaptation_stage = 1; // Clutch jumped back, reset to waiting
-        }
-        if (timer_p_adapt == 0) {
-            timer_p_adapt = 0xFF; // Start cycle counting
-            fill_pressure_adaptation_stage = 3;
-            this->adapting_p_adapt_trq = 0;
-            adapting_turbine_spd = sd->input_rpm;
-        }
+       this->timer_p_adapt -= 1;
+       if (this->timer_p_adapt == 0) {
+         this->fill_pressure_adaptation_stage = 3;
+       }
     } else if (3 == fill_pressure_adaptation_stage && this->do_fill_pressure_adaptation) {
         // Analysis running (Monitoring realtime torque capability of the clutch vs pressure capability)
-        if (sid->ptr_r_clutch_speeds->off_clutch_speed < 100) {
+        if (sid->ptr_r_clutch_speeds->off_clutch_speed <= CRS_CURRENT_SETTINGS.clutch_stationary_rpm) {
             fill_pressure_adaptation_stage = 1; // Clutch jumped back, reset to waiting
-        } else if (this->timer_p_adapt == 0) {
+        } else if (this->timer_p_adapt == 0xFF) {
             // Time expired. Cancel adaptation
-            ESP_LOGI("ADAPT", "Pressure adapt cancelled. Timer expired");
+            ESP_LOGW("ADAPT", "Pressure adapt cancelled. Timer expired");
             this->do_fill_pressure_adaptation = false;
         } else {
-            // Add up turbine torque (AVG calculated later)
-            int theoretical_p = MAX(0, this->p_apply_clutch + this->centrifugal_force_on_clutch - sid->release_spring_on_clutch);
-            int theoretical_t = pm->calc_max_torque_for_clutch(sid->targ_g, sid->applying, theoretical_p, CoefficientTy::Sliding);
-            this->adapting_p_adapt_trq += (theoretical_t - (this->first_order_pump_trq_filter/100));
-            if (this->phase_id > 4 || sid->ptr_r_clutch_speeds->on_clutch_speed < 100) {
+            if (this->phase_id > 3 || sid->ptr_r_clutch_speeds->on_clutch_speed <= CRS_CURRENT_SETTINGS.clutch_stationary_rpm) {
                 // On clutch is applied or we moved to boost pressure phase in crossover shift.
                 // (Jump to analysis)
                 fill_pressure_adaptation_stage = 4;
+            } else {
+                // Add up turbine torque (AVG calculated later)
+                this->timer_p_adapt += 1;
+                int theoretical_p = MAX(0, this->p_apply_clutch + this->centrifugal_force_on_clutch - sid->release_spring_on_clutch);
+                int theoretical_t = pm->calc_max_torque_for_clutch(sid->targ_g, sid->applying, theoretical_p, CoefficientTy::Sliding);
+                this->adapting_p_adapt_trq += (theoretical_t - this->first_order_pump_trq_filter);
+                this->p_adapting_turbine_spd_end = sd->input_rpm;
             }
         }
     } else if (4 == fill_pressure_adaptation_stage) {
-        int time = 0xFF - this->timer_p_adapt;
-        if (time > 1 && this->adapting_turbine_spd != 0) {
-            int avg_trq = this->adapting_p_adapt_trq / time; // AVG Trq/20ms cycle
-            int d_inertia = ((MECH_PTR->intertia_torque[sid->inf.map_idx]) * (this->adapting_turbine_spd - sd->input_rpm)) / (time*20);
+        if (this->timer_p_adapt > 1 && this->p_adapting_turbine_spd_start != 0 && this->p_adapting_turbine_spd_end != 0) {
+            int avg_trq = this->adapting_p_adapt_trq / this->timer_p_adapt; // AVG Trq/20ms cycle
+            int d_inertia = ((MECH_PTR->intertia_torque[sid->inf.map_idx]) * (this->p_adapting_turbine_spd_start - this->p_adapting_turbine_spd_end)) / (this->timer_p_adapt*20);
             int correction_p = 0;
             if (this->upshifting) {
                 correction_p = pm->p_clutch_with_coef_signed(sid->targ_g, sid->applying, avg_trq - d_inertia, CoefficientTy::Sliding);
@@ -599,7 +593,7 @@ void ShiftingAlgorithm::adaptation_step() {
                 if (sid->adaptation_mgr) {
                     int old_v = sid->adaptation_mgr->get_adapt_spc_offset(this->adapt_p_map_idx());
 
-                    float scalar = interpolate_float(time, 0.25, 0.5, 4, 8, InterpType::Linear);
+                    float scalar = interpolate_float(this->timer_p_adapt, 0.1, 0.5, 5, 20, InterpType::Linear);
                     int new_v = (int)((float)old_v + (float)correction_p * scalar);
                     int lim = (2000*sid->inf.pressure_multi_spc_int)/1000;
                     if (new_v > lim) {
@@ -609,7 +603,7 @@ void ShiftingAlgorithm::adaptation_step() {
                         ESP_LOGW("P_ADAPT", "Pressure adaptation hit lower limit. Adjust your filling map manually");
                         new_v = -lim;
                     }
-                    ESP_LOGI("ADAPT", "P_ADAPT end. Res: %d mBar (Timer = %d, AVG_T = %d Nm, Inertia %d Nm)", correction_p, time, avg_trq, d_inertia);
+                    ESP_LOGI("ADAPT", "P_ADAPT end. Res: %d mBar (Timer = %d, Torque required = %d Nm, Theoretically required %d Nm)", correction_p, this->timer_p_adapt, avg_trq, d_inertia);
                     sid->adaptation_mgr->offset_spc_pressure(this->adapt_p_map_idx(), new_v-old_v);
                 }
                 fill_pressure_adaptation_stage = 5;
@@ -620,7 +614,40 @@ void ShiftingAlgorithm::adaptation_step() {
         } else {
             fill_pressure_adaptation_stage = 5;
         }
+    }
+    if (this->do_fill_pressure_adaptation) {
+        if (abs_input_trq > this->adapting_trq_limit && this->phase_id < 3) {
+            this->do_fill_pressure_adaptation = false;
+            ESP_LOGI("ADAPT", "Pressure adapt cancelled (Engine torque too high) %d > %d", abs_input_trq, this->adapting_trq_limit);
+        }
+        // Check the TCC
+        bool tcc_slip_ok =
+          (upshifting && sd->engine_rpm > sd->input_rpm + 10) ||
+           (!upshifting && sd->engine_rpm < sd->input_rpm - 10);
+        if(
+            !tcc_slip_ok && this->fill_pressure_adaptation_stage > 1 && this->fill_pressure_adaptation_stage < 4
+        ) {
+            ESP_LOGI("ADAPT", "Pressure adapt cancelled (TCC not open)");
+            this->do_fill_pressure_adaptation = false;
+        }
+        if (sd->engine_rpm > ADP_CURRENT_SETTINGS.max_input_rpm) {
+            ESP_LOGI("ADAPT", "Pressure adapt cancelled (Engine RPM too high)");
+            this->do_fill_pressure_adaptation = false;
+        }
+        if (this->torque_jumped) {
+            this->do_fill_pressure_adaptation = false;
+        }
+        if (!this->upshifting && !this->is_release_shift() && sd->pedal_pos > 15) {
+            // Coast 4-3 adapt, cancel if pedal is pressed
+            this->do_fill_pressure_adaptation = false;
+        }
 
+        if (!this->do_fill_pressure_adaptation) {
+            this->fill_pressure_adaptation_stage = 4; // Jump to analysis if cancelled early
+        }
+    }
+    if (this->fill_pressure_adaptation_stage >= 1) {
+      sid->tcc->set_shift_prefill_adapting(this->do_fill_pressure_adaptation);
     }
 
     if (0 == this->torque_adaptation_stage) {
@@ -710,45 +737,43 @@ void ShiftingAlgorithm::mark_end_torque_adapt() {
                         map = sid->adaptation_mgr->get_pushing_torque_map(sid->inf.map_idx);
                     }
                 }
-                if (is_release_shift() && this->trq_adapt_below_min_trq) {
-                    // Coasting downshifts can cause this
-                    ESP_LOGW("TRQ_ADAPT", "Release torque below minimum, will not adapt");
+                if (this->trq_adapt_below_min_trq) {
+                    corr = 0;
+                }
+                int old = map->get_value(this->input_rpm_trq_adapt_map, this->trq_adapt_engine_load_percent);
+                corr += old;
+                if (corr > 200 || corr < -200) {
+                    ESP_LOGW("TRQ_ADAPT", "Torque limit hit %d Nm, clamping", corr);
+                    corr = MIN(200, MAX(-200, corr));
                 } else {
-                    int old = map->get_value(this->input_rpm_trq_adapt_map, this->trq_adapt_engine_load_percent);
-                    corr += old;
-                    if (corr > 200 || corr < -200) {
-                        ESP_LOGW("TRQ_ADAPT", "Torque limit hit %d Nm, clamping", corr);
-                        old = MIN(200, MAX(-200, corr));
-                    } else {
-                        ESP_LOGI("TRQ_ADAPT", "%d Nm - %d RPM - %d load", (int)corr, this->input_rpm_trq_adapt_map, this->trq_adapt_engine_load_percent);
+                    ESP_LOGI("TRQ_ADAPT", "%d Nm - %d RPM - %d load", (int)corr, this->input_rpm_trq_adapt_map, this->trq_adapt_engine_load_percent);
+                }
+                map->add_value(corr, this->input_rpm_trq_adapt_map, this->trq_adapt_engine_load_percent, 10.0);
+                if (!is_release_shift() && upshifting) {
+                    // Faster adaptation (Exp.)
+                    for (int i = 0; i < 4; i++) {
+                        int rpm = TRQ_ADAPT_X[i];
+                        int old_value =  map->get_value(rpm, this->trq_adapt_engine_load_percent);
+                        // EG: Looking at 1000RPM cell value, but the shift happened at 1500RPM
+                        // Lower RPM should be a lower value theoretically
+                        if (this->input_rpm_trq_adapt_map > rpm) {
+                            old_value = MIN(old_value, corr);
+                        } else {
+                            old_value = MAX(old_value, corr);
+                        }
+                        map->add_value(old_value, rpm, this->trq_adapt_engine_load_percent, 10.0);
                     }
-                    map->add_value(corr, this->input_rpm_trq_adapt_map, this->trq_adapt_engine_load_percent, 10.0);
-                    if (!is_release_shift() && upshifting) {
-                        // Faster adaptation (Exp.)
-                        for (int i = 0; i < 4; i++) {
-                            int rpm = TRQ_ADAPT_X[i];
-                            int old_value =  map->get_value(rpm, this->trq_adapt_engine_load_percent);
-                            // EG: Looking at 1000RPM cell value, but the shift happened at 1500RPM
-                            // Lower RPM should be a lower value theoretically
-                            if (this->input_rpm_trq_adapt_map > rpm) {
-                                old_value = MIN(old_value, corr);
-                            } else {
-                                old_value = MAX(old_value, corr);
-                            }
-                            map->add_value(old_value, rpm, this->trq_adapt_engine_load_percent, 10.0);
+                    for (int i = 0; i < 5; i++) {
+                        int trq = TRQ_ADAPT_Y_PULL[i];
+                        int old_value =  map->get_value(this->input_rpm_trq_adapt_map, trq);
+                        // EG: Looking at 10% load cell value, but the shift happened at 15% load
+                        // Lower load should be a lower value theoretically
+                        if (this->trq_adapt_engine_load_percent > trq) {
+                            old_value = MIN(old_value, corr);
+                        } else {
+                            old_value = MAX(old_value, corr);
                         }
-                        for (int i = 0; i < 5; i++) {
-                            int trq = TRQ_ADAPT_Y_PULL[i];
-                            int old_value =  map->get_value(this->input_rpm_trq_adapt_map, trq);
-                            // EG: Looking at 10% load cell value, but the shift happened at 15% load
-                            // Lower load should be a lower value theoretically
-                            if (this->trq_adapt_engine_load_percent > trq) {
-                                old_value = MIN(old_value, corr);
-                            } else {
-                                old_value = MAX(old_value, corr);
-                            }
-                            map->add_value(old_value, this->input_rpm_trq_adapt_map, trq, 10.0);
-                        }
+                        map->add_value(old_value, this->input_rpm_trq_adapt_map, trq, 10.0);
                     }
                 }
             }

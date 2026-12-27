@@ -1,5 +1,6 @@
 #include "pressure_manager.h"
 #include <tcu_maths.h>
+#include "common_structs.h"
 #include "solenoids/solenoids.h"
 #include "maps.h"
 #include "common_structs_ops.h"
@@ -350,14 +351,21 @@ uint16_t PressureManager::find_pressure_holding_other_clutches_in_change(GearCha
 }
 
 float PressureManager::sliding_coefficient() const {
-    return interpolate_float(
-        sensor_data->atf_temp,
-        PRM_CURRENT_SETTINGS.applying_coefficient_cold,
-        PRM_CURRENT_SETTINGS.applying_coefficient_hot,
-        29,
-        65,
-        InterpType::Linear
-    );
+    int ret = PRM_CURRENT_SETTINGS.applying_coefficient_hot;
+
+    if (!crossover_upshift || this->change != GearChange::_1_2) {
+        ret = PRM_CURRENT_SETTINGS.applying_coefficient_hot;
+    } else {
+        ret = interpolate_float(
+            sensor_data->atf_temp,
+            PRM_CURRENT_SETTINGS.applying_coefficient_cold,
+            PRM_CURRENT_SETTINGS.applying_coefficient_hot,
+            29,
+            79,
+            InterpType::Linear
+        );
+    }
+    return ret;
 }
 
 float PressureManager::release_coefficient() const {
@@ -540,12 +548,14 @@ uint16_t PressureManager::find_working_mpc_pressure(GearboxGear curr_g, bool flu
     if (output > get_max_solenoid_pressure()) {
         output = get_max_solenoid_pressure();
     }
+    // On newer EGS modules, the min pressure is always 1500 across all calibrations
+    int min = MAX(HYDR_PTR->min_mpc_pressure, 1500);
     // MPC pressure surge reduction
     // - Reduces the slow buildup of pressure when we are working
     //   below min MPC pressure
     if (
         flush_logic &&
-        (this->target_modulating_pressure < HYDR_PTR->min_mpc_pressure) && // Last call was below min
+        (this->target_modulating_pressure < min) && // Last call was below min
         (0 == output) && // Current call is 0 pressure
         ((sensor_data->atf_temp+50) >= HYDR_PTR->mpc_flush_temp_threshold) && // +50 to convert between our temperature and EGS Cal
         (0 != HYDR_PTR->mpc_no_flush_time)// MPC Flushing is enabled for this box
@@ -565,7 +575,7 @@ uint16_t PressureManager::find_working_mpc_pressure(GearboxGear curr_g, bool flu
     }
 
     if (false == this->mpc_flushing) {
-        output = MAX(output, HYDR_PTR->min_mpc_pressure);
+        output = MAX(output, min);
     }
     if (output < this->target_modulating_pressure) {
         // Filter when decreasing pressure, instant rise in pressure
@@ -575,9 +585,16 @@ uint16_t PressureManager::find_working_mpc_pressure(GearboxGear curr_g, bool flu
     return output;
 }
 
+void PressureManager::notify_shift_start(GearChange change, bool is_crossover_up) {
+    this->crossover_upshift = is_crossover_up;
+    this->change = change;
+}
+
 void PressureManager::notify_shift_end() {
     this->c_gear = 0;
     this->t_gear = 0;
+    this->change = GearChange::_IDLE;
+    this->crossover_upshift = false;
     this->ptr_shift_pressures = nullptr;
 }
 

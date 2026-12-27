@@ -1,6 +1,8 @@
 #include "gearbox.h"
 #include "canbus/can_defines.h"
+#include "clock.h"
 #include "common_structs_ops.h"
+#include "engines/hfm_engine.hpp"
 #include "nvs/eeprom_config.h"
 #include "adv_opts.h"
 #include <tcu_maths.h>
@@ -432,10 +434,11 @@ bool Gearbox::elapse_shift(GearChange req_lookup, AbstractProfile* profile, bool
             .max_gb_trq = this->gearboxConfig.max_torque,
             // -1 since bounds table starts at 1st gear, but gear_to_idx_lookup returns 0 as N, not D1
             .ratio_old_gear = this->gearboxConfig.bounds[gear_to_idx_lookup(this->actual_gear)-1].ratio,
+            .ratio_new_gear = this->gearboxConfig.bounds[gear_to_idx_lookup(this->target_gear)-1].ratio,
             .n3_rpm = this->speed_sensors.n3
         };
         // To set the flag values initially
-        ShiftHelpers::calc_shift_flags(&sid, &this->sensor_data, true);
+        ShiftHelpers::calc_shift_flags(&sid, &this->sensor_data, true, sid.manual_shift);
 
         float threshold_torque = VEHICLE_CONFIG.engine_drag_torque/10.0;
         ShiftingAlgorithm* algo;
@@ -453,7 +456,7 @@ bool Gearbox::elapse_shift(GearChange req_lookup, AbstractProfile* profile, bool
                 threshold_torque *= 2;
             }
             if (
-                ((sensor_data.converted_driver_torque <= threshold_torque && ((sid.shift_flags & SHIFT_FLAG_COAST) == 0 || (sid.chars.extra_speed && manually_requested))) ||
+                ((sensor_data.converted_driver_torque <= threshold_torque && ((sid.shift_flags & SHIFT_FLAG_COAST) == 0)) ||
                     (
                         (sid.shift_flags & SHIFT_FLAG_COAST_54_43) != 0
                     )
@@ -468,15 +471,18 @@ bool Gearbox::elapse_shift(GearChange req_lookup, AbstractProfile* profile, bool
             }
         }
 
+        pressure_manager->notify_shift_start(sid.change, is_upshift && !algo->is_release_shift());
         uint8_t algo_phase_id = 0;
+        bool n_detected = false;
         while (process_shift) {
             sid.n3_rpm = this->speed_sensors.n3;
             uint32_t start_time = GET_CLOCK_TIME();
             bool stationary_shift = this->is_stationary();
             // Shifter moved mid shift!
-            if (!is_shifter_in_valid_drive_pos(this->shifter_pos)) {
+            if (!is_shifter_in_valid_drive_pos(this->shifter_pos) && TCUIO::parking_lock() != 0) {
                 process_shift = false;
                 result = false;
+                n_detected = true;
                 break;
             }
 
@@ -555,8 +561,8 @@ bool Gearbox::elapse_shift(GearChange req_lookup, AbstractProfile* profile, bool
             this->last_motion_gear = this->actual_gear;
         }
         else {
-            if (!is_shifter_in_valid_drive_pos(this->shifter_pos)) {
-                ESP_LOGE("SHIFT", "Shift failed due to selector moving");
+            if (n_detected) {
+                ESP_LOGE("SHIFT", "Shift failed due to N detected (PLL + Shifter)");
                 this->target_gear = GearboxGear::Neutral;
                 this->actual_gear = GearboxGear::Neutral;
             }
@@ -568,6 +574,8 @@ bool Gearbox::elapse_shift(GearChange req_lookup, AbstractProfile* profile, bool
         pressure_manager->set_spc_p_max();
         pressure_manager->set_shift_circuit(sd.shift_circuit, false);
         pressure_manager->notify_shift_end();
+        // Also clear the TCC shift flags if the shift aborted before the normal handoff.
+        sid.tcc->shift_end();
         this->set_torque_request(TorqueRequestControlType::None, TorqueRequestBounds::LessThan, 0);
         this->abort_shift = false;
         this->sensor_data.last_shift_time = GET_CLOCK_TIME();
@@ -1128,6 +1136,7 @@ void Gearbox::controller_loop()
         }
         if (this->diag_stop_control)
         {
+            egs_can_hal->set_safe_start(false);
             vTaskDelay(50);
             continue;
         }
@@ -1216,7 +1225,6 @@ void Gearbox::controller_loop()
         this->sensor_data.pedal_delta_per_second = first_order_filter(3, (float)pedal_delta/2.5, this->sensor_data.pedal_delta_per_second);
         this->pedal_last = p_tmp;
 
-
         this->sensor_data.pedal_pos = p_tmp;
         this->sensor_data.pedal_pos_smoothed = linear_interp_with_percentage(80, p_tmp, this->sensor_data.pedal_pos_smoothed);
 
@@ -1293,7 +1301,8 @@ void Gearbox::controller_loop()
                 this->pressure_mgr->set_target_modulating_pressure(this->mpc_working);
                 this->pressure_mgr->set_target_shift_pressure(4000);
             }
-            egs_can_hal->set_safe_start(lock_state);
+            this->is_start_safe = lock_state;
+            egs_can_hal->set_safe_start(this->get_is_start_safe());
             this->shifter_pos = shifter->get_shifter_position();
             if (
                 this->shifter_pos == ShifterPosition::P ||
@@ -1308,6 +1317,7 @@ void Gearbox::controller_loop()
                 this->shifter_pos == ShifterPosition::TWO ||
                 this->shifter_pos == ShifterPosition::ONE)
             {
+
                 if (this->shifter_pos != last_position)
                 {
                     if (lock_state)
@@ -1316,39 +1326,51 @@ void Gearbox::controller_loop()
                         {
                             this->target_gear = GearboxGear::Park;
                             last_position = this->shifter_pos;
-                            sol_tcc->isr_disable();
-                            vTaskDelay(5);
-                            if (this->shift_adapter != nullptr)
-                            {
-                                this->shift_adapter->save();
+                            if (this->driving_start_time != 0 && GET_CLOCK_TIME() - this->driving_start_time > 10*60*1000) {
+                              // Only save after 10 mins or more of driving
+                              sol_tcc->isr_disable();
+                              vTaskDelay(5);
+                              if (this->shift_adapter != nullptr)
+                              {
+                                  this->shift_adapter->save();
+                              }
+                              this->tcc->save();
+                              // Save profile
+                              if (ShifterStyle::EWM == shifter->get_shifter_type()) {
+                                  if (ETS_CURRENT_SETTINGS.ewm_save_profile) {
+                                      // We know that the profile is valid based on
+                                      // use selection (EWM button code) - So we don't need to check this
+                                      uint8_t tag = this->current_profile->get_profile_id();
+                                      // By default, we can save, but just check if manual profile without
+                                      // the user wanting to save manual profiles
+                                      bool can_save = true;
+                                      if (tag == PROFILE_IDX_M || tag == PROFILE_IDX_R || tag == PROFILE_IDX_W) {
+                                          can_save = ETS_CURRENT_SETTINGS.ewm_save_profile_manual;
+                                      }
+                                      if (can_save) {
+                                          esp_err_t res = EEPROM::ewm_btn_save_profile(tag);
+                                          if (ESP_OK != res) {
+                                              ESP_LOGW("EWM SAVE", "Profile could not be saved to NVS");
+                                          }
+                                      }
+                                  }
+                              }
+                              if (nullptr != hfm_engine) {
+                                hfm_engine->save();
+                              }
+                              sol_tcc->isr_enable();
                             }
-                            this->tcc->save();
-                            sol_tcc->isr_enable();
-                            // Save profile
-                            if (ShifterStyle::EWM == shifter->get_shifter_type()) {
-                                if (ETS_CURRENT_SETTINGS.ewm_save_profile) {
-                                    // We know that the profile is valid based on
-                                    // use selection (EWM button code) - So we don't need to check this
-                                    uint8_t tag = this->current_profile->get_profile_id();
-                                    // By default, we can save, but just check if manual profile without
-                                    // the user wanting to save manual profiles
-                                    bool can_save = true;
-                                    if (tag == PROFILE_IDX_M || tag == PROFILE_IDX_R || tag == PROFILE_IDX_W) {
-                                        can_save = ETS_CURRENT_SETTINGS.ewm_save_profile_manual;
-                                    }
-                                    if (can_save) {
-                                        esp_err_t res = EEPROM::ewm_btn_save_profile(tag);
-                                        if (ESP_OK != res) {
-                                            ESP_LOGW("EWM SAVE", "Profile could not be saved to NVS");
-                                        }
-                                    }
-                                }
-                            }
+                            this->driving_start_time = 0;
                         }
                         else if (this->shifter_pos == ShifterPosition::N)
                         {
-                            this->target_gear = GearboxGear::Neutral;
-                            last_position = this->shifter_pos;
+                            if (this->timer_shifter_n > 0) {
+                                this->timer_shifter_n -= 1;
+                            }
+                            if (0 == this->timer_shifter_n) {
+                                this->target_gear = GearboxGear::Neutral;
+                                last_position = this->shifter_pos;
+                            }
                         }
                     }
                     else
@@ -1361,6 +1383,9 @@ void Gearbox::controller_loop()
                         }
                         else if (this->shifter_pos == ShifterPosition::D || this->shifter_pos == ShifterPosition::N_D)
                         {
+                          if (0 == this->driving_start_time) {
+                            this->driving_start_time = GET_CLOCK_TIME();
+                          }
                             // Some shift levers can be semi broken
                             // and can switch between ND and D randomly whilst in motion
                             // handle that case here by checking current fwd gear first
@@ -1370,6 +1395,7 @@ void Gearbox::controller_loop()
                                 this->target_gear = this->last_motion_gear;
                             }
                             last_position = this->shifter_pos;
+                            this->timer_shifter_n = 10;
                         }
                     }
                 }
@@ -1412,6 +1438,7 @@ void Gearbox::controller_loop()
                     AbstractProfile* p = this->current_profile;
                     // Exit critical
                     portEXIT_CRITICAL(&this->profile_mutex);
+                    shifter->set_manual_prof_active(p == race || p == manual || p == winter);
                     // Check if profile is loaded
                     if (p != nullptr)
                     {
@@ -1435,7 +1462,7 @@ void Gearbox::controller_loop()
                         winter == this->current_profile) &&
                         this->actual_gear != GearboxGear::Fifth && // Already checked if in FWD gear
                         !this->ask_upshift &&
-                        this->engine_spd_flt > this->engine_spd_flt_prev
+                        this->engine_spd_flt >= this->engine_spd_flt_prev
                     ) {
                         GearChange change = GearChange::_1_2;
                         if (this->actual_gear == GearboxGear::Second) {
@@ -1446,11 +1473,11 @@ void Gearbox::controller_loop()
                             change = GearChange::_4_5;
                         }
                         int cycles_to_shift = ShiftHelpers::total_time_crossover_shift(this->pressure_mgr, this->shift_adapter, change, abs(sensor_data.input_torque), sensor_data.input_rpm);
-                        int delta_est = (this->engine_spd_flt - this->engine_spd_flt_prev) / 10; // Per 20ms cycle
-                        int est_rpm_when_shifting = (this->engine_spd_flt/10) + (delta_est * cycles_to_shift);
+                        int delta_est = (this->engine_spd_flt - this->engine_spd_flt_prev); // Per 20ms cycle (10x - see below for div)
+                        int est_rpm_when_shifting = (this->engine_spd_flt/10) + ((delta_est * cycles_to_shift)/10);
                         if (
-                            est_rpm_when_shifting > this->redline_rpm - SBS_CURRENT_SETTINGS.redline_offset_auto_upshift &&
-                            sensor_data.pedal_pos > 50
+                            est_rpm_when_shifting >= this->redline_rpm - SBS_CURRENT_SETTINGS.redline_offset_auto_upshift &&
+                            sensor_data.pedal_pos >= 50
                         ) {
                             this->ask_upshift = true;
                         }
@@ -1487,6 +1514,13 @@ void Gearbox::controller_loop()
                         }
                         if (can_downshift)
                         {
+                          if (sensor_data.kickdown_pressed) {
+                            ESP_LOGI("SHIFT", "Downshift req due to kickdown");
+                          } else if (manual_shift) {
+                            ESP_LOGI("SHIFT", "Downshift req due to Tiptronic/Paddles");
+                          } else {
+                            ESP_LOGI("SHIFT", "Downshift req due to profile map/restriction");
+                          }
                             this->target_gear = prev;
                         }
                     }
@@ -1686,7 +1720,7 @@ void Gearbox::controller_loop()
                 else {
                     egs_can_hal->set_display_msg(GearboxMessage::None);
                 }
-                egs_can_hal->set_display_gear(this->current_profile->get_display_gear(this->target_gear, this->actual_gear), this->current_profile == manual);
+                egs_can_hal->set_display_gear(this->current_profile->get_display_gear(this->target_gear, this->actual_gear, this->restrict_target), this->current_profile == manual);
             }
         }
         portEXIT_CRITICAL(&this->profile_mutex);
@@ -1770,10 +1804,10 @@ bool Gearbox::calcGearFromRatio(bool is_reverse)
 
 void Gearbox::process_acceleration() {
     if (UINT16_MAX != sensor_data.output_rpm) {
-        int wheel_spd_now = (((float)sensor_data.output_rpm*100) / this->diff_ratio_f);
+        float wheel_spd_now = ((float)sensor_data.output_rpm) / this->diff_ratio_f;
         // Rpm -> Rps = RPM/60
         // Rps -> Rp/cycle = Rps/50
-        int wheel_delta = ((int)this->wheel_spd-(int)this->wheel_spd_prev);
+        int wheel_delta = ((int)wheel_spd_now-(int)this->wheel_spd_prev);
         int wheel_accel_m = (wheel_delta * (int)VEHICLE_CONFIG.wheel_circumference)/300; // mm/sec delta
         // Rotate values
         this->wheel_spd_prev = this->wheel_spd;
@@ -1793,8 +1827,14 @@ void Gearbox::process_acceleration() {
 
 void Gearbox::process_motor_spd_filtered() {
     if (UINT16_MAX != sensor_data.engine_rpm) {
-        this->engine_spd_flt_prev = this->engine_spd_flt;
-        this->engine_spd_flt = first_order_filter(8, sensor_data.engine_rpm*10, engine_spd_flt);
+        if (!shifting) {
+            this->engine_spd_flt_prev = this->engine_spd_flt;
+            this->engine_spd_flt = first_order_filter(8, sensor_data.engine_rpm*10, engine_spd_flt);
+        } else {
+            // Shifting - Don't update the filter, this way engine RPM won't lag behind after upshifts
+            this->engine_spd_flt = sensor_data.engine_rpm*10;
+            this->engine_spd_flt_prev = this->engine_spd_flt;
+        }
     }
 }
 

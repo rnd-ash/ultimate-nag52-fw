@@ -111,10 +111,16 @@ class TorqueConverter {
             return this->timer_till_adapt;
         }
 
+        int get_measured_stationary_trq() {
+          return this->torque_correction_adapt/100;
+        }
+
+        void set_shift_prefill_adapting(bool adapting);
+
     private:
-        uint16_t calculate_slip_target(SensorData* sensors);
+        uint16_t calculate_slip_target(SensorData* sensors, TccReqState engine_request);
         void calculate_min_pressure(SensorData* sensors, GearboxGear current_g);
-        void process_open_or_slip_state(SensorData* sd, GearboxGear current_g);
+        void process_open_or_slip_state(SensorData* sd, GearboxGear current_g, bool engine_requests_open);
         void calculate_torque_correction(SensorData* sensors);
         bool check_if_pulling(SensorData* sensors);
 
@@ -122,6 +128,7 @@ class TorqueConverter {
         bool pulling = false;
         bool is_shifting = false;
         bool was_shifting = true;
+        bool shift_prefill_adapt_en = false;
         bool upshifting = false;
         bool release_shifting = false;
         bool tcc_solenoid_enabled = true;
@@ -129,6 +136,7 @@ class TorqueConverter {
 
         int tcc_commanded_pressure = 0;
         int tcc_shift_pressure = 0;
+        int observed_fill_time = 0;
 
         uint32_t prefill_start_time = 0;
         InternalTccState current_tcc_state = InternalTccState::Open;
@@ -152,6 +160,7 @@ class TorqueConverter {
 
         uint8_t command_p_stage = 0;
         uint8_t timer_command_p = 0;
+        uint8_t timer_block_slipping = 0;
 
 
         int min_tcc_pressure = 0;
@@ -170,13 +179,12 @@ class TorqueConverter {
         // x100
         int actual_slip_abs = 0;
 
-        uint16_t input_side = 0;
+        uint16_t clutch_torque = 0;
         uint16_t tcc_engine_trq = 0;
 
         uint8_t timer_inc_slip = 0;
         uint8_t timer_till_adapt = 0;
         uint8_t timer_till_pid = 0;
-        int targ_slip_pid = 0;
         int pid_pressure = 0;
         int map_pressure = 0;
 
@@ -212,6 +220,7 @@ class TorqueConverter {
 
         int pid_i_val = 0;
         int pid_i_val_old = 0;
+        int coast_i_remainder = 0;
 };
 
 #endif

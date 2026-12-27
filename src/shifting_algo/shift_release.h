@@ -2,6 +2,7 @@
 #define __SHIFT_RELEASE_H__
 
 #include "s_algo.h"
+#include <cstdint>
 
 class ReleasingShift : public ShiftingAlgorithm {
 public:
@@ -26,7 +27,6 @@ private:
     uint16_t cycles_mod_hold_sync = 0;
 
     float loss_torque_tmp = 0;
-    uint16_t torque_adder = 0;
 
     float calculate_freeing_trq_multiplier();
     void phase_fill_release_spc();
@@ -39,16 +39,19 @@ private:
     int16_t calc_release_clutch_p_signed(int trq, CoefficientTy coef);
     uint16_t calc_threshold_rpm_2();
     uint16_t calc_cycles_mod_phase1();
-    uint16_t calc_cycles_mod_phase2();   
+    uint16_t calc_cycles_mod_phase2();
     float spc_ramp_val = 0;
-    float p_overlap_begin = 0;
     float overlap_torque = 0;
     float freeing_torque_multi = 1.0;
     uint8_t fill_1_mpc_cycles = 0;
 
     int spc_step_adder = 0;
     int spc_wait_adder = 0;
-    
+
+    uint32_t trq_req_max_trq_on_clutch = 0;
+    uint32_t trq_req_max_trq_off_clutch = 0;
+    bool trq_req_protection_active = false;
+
 };
 
 #endif

@@ -1,6 +1,9 @@
 #include "shift_release.h"
 #include <egs_calibration/calibration_structs.h>
+#include "nvs/eeprom_config.h"
 #include "nvs/module_settings.h"
+#include "pressure_manager.h"
+#include "tcu_maths.h"
 
 const DRAM_ATTR uint8_t PHASE_BLEED = 0;
 const DRAM_ATTR uint8_t PHASE_FILL_AND_RELEASE = 1;
@@ -9,7 +12,7 @@ const DRAM_ATTR uint8_t PHASE_MAX_PRESSURE = 3;
 const DRAM_ATTR uint8_t PHASE_END_CONTROL = 4;
 
 ReleasingShift::ReleasingShift(ShiftInterfaceData* data) : ShiftingAlgorithm(data) {
-    this->trq_req_timer = 3; // 100ms for torque request down ramp
+    this->trq_req_timer = 1; // 100ms for torque request down ramp
     this->cycles_high_filling = data->prefill_info.fill_cycles;
     if (data->adaptation_mgr) {
         int8_t offset = data->adaptation_mgr->get_prefill_cycles_offset(sid->inf.map_idx);
@@ -22,17 +25,17 @@ ReleasingShift::ReleasingShift(ShiftInterfaceData* data) : ShiftingAlgorithm(dat
     this->cycles_ramp_filling = 3;
     this->cycles_low_filling = 5;
 
-    this->cycles_mod_ramp_to_sync = 6;
-    this->cycles_mod_hold_sync = 6;
+    this->cycles_mod_ramp_to_sync = 4;
+    this->cycles_mod_hold_sync = 4;
 
     if (data->chars.extra_speed) {
-        this->spc_ramp_val = 10;
+        this->spc_ramp_val = 8;
     } else {
         this->spc_ramp_val = 5;
     }
 
 
-    this->release_minimum_mod_reduction_trq = MIN((-VEHICLE_CONFIG.engine_drag_torque / 10.0)*2.0, -90);// 2.0x Drag trq
+    this->release_minimum_mod_reduction_trq = (-VEHICLE_CONFIG.engine_drag_torque / 10.0)*2.2;// 2.2x Drag trq
 }
 
 ReleasingShift::~ReleasingShift() {
@@ -96,25 +99,29 @@ uint8_t ReleasingShift::step_internal(
 
     // Do torque request stuff here
     this->torque_req_out = 0;
-    if (sd->indicated_torque > sd->min_torque && sd->converted_torque > sd->min_torque && sd->engine_rpm > 1100) {
+    int idx = sid->inf.map_idx;
+    if (idx >= 4) {
+        idx -= 4;
+    }
+    this->trq_req_max_trq_off_clutch = MECH_PTR->max_torque_off_clutch[idx];
+    this->trq_req_max_trq_on_clutch = MECH_PTR->max_torque_on_clutch[idx];
+    if (sd->indicated_torque > VEHICLE_CONFIG.engine_drag_torque/5.0) {
         // LIMIT TORQUE - Max torque clutch exceeded
         bool emergency_limit = false;
         int intervension_out = 0;
-        int idx = sid->inf.map_idx;
-        if (idx >= 4) {
-            idx -= 4;
-        }
-        int max_trq_off = MECH_PTR->max_torque_off_clutch[idx];
-        int max_trq_on = MECH_PTR->max_torque_on_clutch[idx];
-        if (this->phase_id == PHASE_FILL_AND_RELEASE && this->subphase_mod < 5 && abs_input_trq > max_trq_off) {
+
+        if (this->phase_id == PHASE_FILL_AND_RELEASE && this->subphase_mod < 5 && abs_input_trq > this->trq_req_max_trq_off_clutch) {
             emergency_limit = true;
-            intervension_out = (abs_input_trq - max_trq_off) / sd->tcc_trq_multiplier;
+            intervension_out = (abs_input_trq - this->trq_req_max_trq_off_clutch) / sd->tcc_trq_multiplier;
         }
         else if (this->trq_req_down_ramp) { // Toggled to on when torque request started
             // Rest of fill and release, or overlap / max P phase
             float protection = 0;
-            if (abs_input_trq > max_trq_on) {
-                protection = (abs_input_trq - max_trq_on);
+            if (abs_input_trq > this->trq_req_max_trq_on_clutch) {
+                protection = (abs_input_trq - this->trq_req_max_trq_on_clutch);
+                this->trq_req_protection_active = true;
+            } else {
+                this->trq_req_protection_active = false;
             }
             const float factors[8] = { 1.0, 1.0, 1.0, 1.0, 0.8, 0.8, 1.0, 1.0 };
             float freeing = this->freeing_trq * factors[sid->inf.map_idx];
@@ -127,24 +134,19 @@ uint8_t ReleasingShift::step_internal(
         if (emergency_limit) {
             this->torque_req_out = intervension_out;
         }
-        else {
+        else if (trq_req_down_ramp) {
             if (trq_req_up_ramp) {
-                // Up ramp
                 this->torque_req_val = linear_ramp_with_timer(this->torque_req_val, 0, this->trq_req_timer);
-                if (this->trq_req_timer > 0) {
-                    this->trq_req_timer -= 1;
-                }
-
-            }
-            else if (trq_req_down_ramp) {
-                // Down ramp or holding
+            } else {
                 this->torque_req_val = linear_ramp_with_timer(this->torque_req_val, intervension_out, this->trq_req_timer);
-                if (this->trq_req_timer > 0) {
-                    this->trq_req_timer -= 1;
-                }
             }
+            if (this->trq_req_timer > 0) {
+                this->trq_req_timer -= 1;
+            }
+        } else {
+            this->torque_req_val = 0;
         }
-        this->torque_req_out = this->torque_req_val;
+        this->torque_req_out = MAX(this->torque_req_out, this->torque_req_val);
     }
 
     if (sid->trq_req_en) {
@@ -203,7 +205,6 @@ void ReleasingShift::phase_fill_release_spc() {
         this->trq_at_apply_clutch = 0;
         this->p_apply_clutch = this->set_p_apply_clutch_with_spring(low_filling_p);
         if (0 == this->timer_shift) {
-            sid->tcc->shift_start(this->upshifting, true); // Unlock the TCC here
             this->subphase_shift += 1; // Next subphase has no time!
         }
     }
@@ -212,10 +213,10 @@ void ReleasingShift::phase_fill_release_spc() {
         this->p_apply_clutch = this->set_p_apply_clutch_with_spring(low_filling_p);
         this->trq_at_apply_clutch = this->calc_max_trq_on_clutch(this->p_apply_clutch, CoefficientTy::Sliding);
         if (
-            // On clutch has not been fully applied
+            // On clutch has been fully applied
             sid->ptr_r_clutch_speeds->on_clutch_speed < REL_CURRENT_SETTINGS.clutch_stationary_rpm ||
-            // off clutch is not let go
-            sid->ptr_r_clutch_speeds->off_clutch_speed < REL_CURRENT_SETTINGS.clutch_stationary_rpm ||
+            // off clutch is not let go (And we have released the amount of torque it should need)
+            (abs(sid->ptr_r_clutch_speeds->off_clutch_speed) < REL_CURRENT_SETTINGS.clutch_stationary_rpm) ||
             // Coasting (32/21)
             (sid->shift_flags & SHIFT_FLAG_COAST_32_21) != 0
         ) {
@@ -231,7 +232,7 @@ void ReleasingShift::phase_fill_release_spc() {
         this->p_apply_clutch = MIN(this->p_apply_clutch, sid->SPC_MAX);
         this->trq_at_apply_clutch = this->calc_max_trq_on_clutch(this->p_apply_clutch, CoefficientTy::Sliding);
         if (
-            (sid->ptr_r_clutch_speeds->off_clutch_speed > REL_CURRENT_SETTINGS.clutch_stationary_rpm && ((sid->shift_flags & SHIFT_FLAG_COAST_32_21) == 0)) ||
+            (abs(sid->ptr_r_clutch_speeds->off_clutch_speed) > REL_CURRENT_SETTINGS.clutch_stationary_rpm && ((sid->shift_flags & SHIFT_FLAG_COAST_32_21) == 0)) ||
             (sid->ptr_r_clutch_speeds->on_clutch_speed < this->threshold_rpm)
         ) {
             this->subphase_shift += 1;
@@ -244,7 +245,7 @@ void ReleasingShift::phase_fill_release_spc() {
         this->trq_at_apply_clutch = this->calc_max_trq_on_clutch(this->p_apply_clutch, CoefficientTy::Sliding);
         int mod_trq = (((int)abs_input_trq + this->trq_adder) - this->freeing_trq) - this->loss_torque;
         if (mod_trq <= release_minimum_mod_reduction_trq) {
-            this->spc_wait_adder += (this->spc_ramp_val / 2.0);
+            this->spc_wait_adder += this->spc_ramp_val/2;
         }
         this->p_apply_clutch += this->spc_wait_adder;
         this->p_apply_clutch = MIN(this->p_apply_clutch, sid->SPC_MAX);
@@ -255,6 +256,13 @@ void ReleasingShift::phase_fill_release_spc() {
 
 uint8_t ReleasingShift::phase_fill_release_mpc() {
     uint8_t ret = STEP_RES_CONTINUE;
+    if (nullptr != sid->adaptation_mgr) {
+        if (this->upshifting) {
+            this->trq_adder = sid->adaptation_mgr->get_pushing_torque_offset(sid->inf.map_idx, this->input_rpm_trq_adapt_map, this->abs_load_percentage);
+        } else {
+            this->trq_adder = sid->adaptation_mgr->get_pulling_torque_offset(sid->inf.map_idx, this->input_rpm_trq_adapt_map, this->abs_load_percentage);
+        }
+    }
     if (0 == this->subphase_mod) {
         // Var setting
         if ((sid->shift_flags & SHIFT_FLAG_COAST) != 0) {
@@ -262,13 +270,6 @@ uint8_t ReleasingShift::phase_fill_release_mpc() {
         }
         else {
             this->timer_emergency = 2500 / 20; // 2.5 seconds when not coasting
-        }
-        if (nullptr != sid->adaptation_mgr) {
-            if (this->upshifting) {
-                this->trq_adder = sid->adaptation_mgr->get_pushing_torque_offset(sid->inf.map_idx, this->input_rpm_trq_adapt_map, this->abs_load_percentage);
-            } else {
-                this->trq_adder = sid->adaptation_mgr->get_pulling_torque_offset(sid->inf.map_idx, this->input_rpm_trq_adapt_map, this->abs_load_percentage);
-            }
         }
         this->timer_mod = this->calc_cycles_mod_phase1();
         this->subphase_mod += 1;
@@ -301,11 +302,11 @@ uint8_t ReleasingShift::phase_fill_release_mpc() {
     }
     else if (3 == this->subphase_mod) {
         // Reducing until off clutch releases
-        float x1 = interpolate_float(sid->chars.target_shift_time, 5.0, 10.0, 500, 100, InterpType::Linear);
+        float loss_per_step = interpolate_float(sid->chars.target_shift_time, 1.0, 2.5, 500, 100, InterpType::Linear);
         // Fixed value addition
-        float x2 = interpolate_float(sid->chars.target_shift_time, 1.0, 2.0, 500, 100, InterpType::Linear);
-        float reduction = this->calculate_freeing_trq_multiplier() * (x2 + (x1*(float)this->loss_torque_tmp)/100.0);
-        this->loss_torque_tmp += reduction/10.0;
+        float weight = interpolate_float(sid->chars.target_shift_time, 5.0, 10.0, 500, 100, InterpType::Linear);
+        float reduction = this->calculate_freeing_trq_multiplier() * (loss_per_step * 2 + (weight*(float)this->loss_torque_tmp)/100.0);
+        this->loss_torque_tmp += reduction;
         this->loss_torque = this->loss_torque_tmp / 2.0;
 
         this->trq_at_release_clutch = (((int)this->abs_input_trq - (int)this->freeing_trq) + this->trq_adder) - (int)this->loss_torque;
@@ -323,6 +324,9 @@ uint8_t ReleasingShift::phase_fill_release_mpc() {
             this->momentum_ctrl_filtered = this->momentum_ctrl;
             this->trq_adapt_engine_load_percent = this->abs_load_percentage;
             this->correction_trq = 0;
+            if (sid->n3_rpm != 0) {
+                n3_moving = true;
+            }
         }
     }
     else if (4 == this->subphase_mod) {
@@ -340,8 +344,6 @@ uint8_t ReleasingShift::phase_fill_release_mpc() {
             // Start torque request to prevent clutch burn up on merge
             this->timer_mod = this->cycles_mod_ramp_to_sync;
             this->subphase_mod += 1;
-            this->trq_req_down_ramp = true;
-            this->trq_req_timer = this->cycles_mod_ramp_to_sync;
         }
 
     }
@@ -368,8 +370,12 @@ uint8_t ReleasingShift::phase_fill_release_mpc() {
             ret = PHASE_OVERLAP;
         }
     }
+    if (!this->trq_req_down_ramp && sid->ptr_r_clutch_speeds->on_clutch_speed <= this->threshold_rpm) {
+        this->trq_req_down_ramp = true;
+        this->trq_req_timer = 1;
+    }
     if (this->subphase_mod > 1) {
-        if (((sid->shift_flags & SHIFT_FLAG_COAST_32_21) == 0) && sid->ptr_r_clutch_speeds->on_clutch_speed <= REL_CURRENT_SETTINGS.clutch_stationary_rpm) {
+        if (((sid->shift_flags & SHIFT_FLAG_COAST_32_21) == 0) && sid->ptr_r_clutch_speeds->on_clutch_speed < REL_CURRENT_SETTINGS.clutch_stationary_rpm) {
             // Coasting threshold
             ret = PHASE_OVERLAP;
         }
@@ -378,25 +384,26 @@ uint8_t ReleasingShift::phase_fill_release_mpc() {
             ret = PHASE_OVERLAP;
         }
     }
-    if (!this->trq_req_down_ramp && sid->ptr_r_clutch_speeds->on_clutch_speed <= this->threshold_rpm) {
-        this->trq_req_down_ramp = true;
-        this->trq_req_timer = this->cycles_mod_ramp_to_sync;
-    }
+
     return ret;
 }
 
-const uint8_t OVERLAP_TIMES[4] = { 15, 15, 6, 5 };
+const uint8_t OVERLAP_TIMES[4] = { 17, 15, 15, 6 };
+const uint8_t OVERLAP_TIMES_FAST[4] = { 10, 7, 6, 5 };
 uint8_t ReleasingShift::phase_overlap() {
     uint8_t ret = STEP_RES_CONTINUE;
     uint16_t low_filling_p = this->calc_low_filling_p();
     if (0 == this->subphase_shift) {
         // Variable set
-        this->p_overlap_begin = this->p_apply_clutch + centrifugal_force_on_clutch;
+        this->p_apply_overlap_begin = this->p_apply_clutch + centrifugal_force_on_clutch;
         int idx = sid->inf.map_idx;
         if (idx >= 4) {
             idx -= 4;
         }
         this->timer_shift = OVERLAP_TIMES[idx];
+        if (sid->chars.extra_speed) {
+          this->timer_shift = OVERLAP_TIMES_FAST[idx];
+        }
         this->timer_mod = 3;
 
         // Use direct PM call since we don't need to factor in Spring or centrifugal force
@@ -408,7 +415,7 @@ uint8_t ReleasingShift::phase_overlap() {
         this->subphase_shift += 1;
     }
     int end = this->set_p_apply_clutch_with_spring(pm->p_clutch_with_coef(sid->targ_g, sid->applying, abs_input_trq, CoefficientTy::Release));
-    this->p_apply_clutch = MAX(linear_ramp_with_timer(this->p_apply_clutch, end, this->timer_shift), this->p_overlap_begin - centrifugal_force_on_clutch);
+    this->p_apply_clutch = MAX(linear_ramp_with_timer(this->p_apply_clutch, end, this->timer_shift), this->p_apply_overlap_begin - centrifugal_force_on_clutch);
     this->shift_sol_pressure = this->correct_shift_shift_pressure(this->p_apply_clutch);
     if (sid->change == GearChange::_4_3) {
         if (0 == this->timer_mod) {
@@ -428,9 +435,21 @@ uint8_t ReleasingShift::phase_overlap() {
     }
     this->mod_sol_pressure = this->calc_mod_overlap();
 
-    if (this->timer_shift == 0) {
+    int p_mod_min = MAX(0, pm->p_clutch_with_coef_signed(sid->targ_g, sid->applying, (this->trq_adder + this->correction_trq) - this->loss_torque, CoefficientTy::Sliding) + sid->release_spring_off_clutch - this->centrifugal_force_off_clutch);
+    p_mod_min = this->calc_mpc_sol_shift_ps(this->p_apply_clutch, p_mod_min);
+
+    if ((
+        // p_mod_min in range, but we are NOT protecting the on clutch
+        (p_mod_min > this->mod_sol_pressure && !trq_req_protection_active) ||
+        // End of overlap
+        this->timer_shift == 0)
+    && !this->trq_req_up_ramp) {
         this->trq_req_up_ramp = true;
-        this->trq_req_timer = 6;
+        this->trq_req_timer = 8;
+    }
+
+
+    if (this->timer_shift == 0) {
         this->mark_end_torque_adapt();
         ret = PHASE_MAX_PRESSURE;
     }
@@ -440,19 +459,19 @@ uint8_t ReleasingShift::phase_overlap() {
 uint16_t ReleasingShift::calc_mod_overlap() {
     if (sid->change == GearChange::_3_2 || sid->change == GearChange::_2_1) {
         int trq_req = (this->emergency_trq_val * sd->tcc_trq_multiplier);
-        if (((sid->shift_flags & SHIFT_FLAG_COAST) != 0) && sd->pedal_pos < 10) {
+        if (((sid->shift_flags & SHIFT_FLAG_COAST) != 0) && sd->pedal_pos < 15) {
             int trq = MAX(this->trq_adder + this->correction_trq - this->loss_torque - trq_req, this->release_minimum_mod_reduction_trq);
             float p_mod = pm->p_clutch_with_coef_signed(sid->curr_g, sid->releasing, trq, CoefficientTy::Sliding) + sid->release_spring_off_clutch - centrifugal_force_off_clutch;
             p_mod = MAX(p_mod, 0);
             p_mod *= 0.8;
-            int p_shift = MAX(0, this->p_overlap_begin - centrifugal_force_on_clutch);
+            int p_shift = MAX(0, this->p_apply_overlap_begin - centrifugal_force_on_clutch);
             return this->calc_mpc_sol_shift_ps(p_shift, p_mod);
         }
         else {
             int trq = MAX(0, abs_input_trq + this->trq_adder + this->correction_trq - this->loss_torque - trq_req);
             float p_mod = pm->p_clutch_with_coef_signed(sid->curr_g, sid->releasing, trq, CoefficientTy::Sliding) + sid->release_spring_off_clutch - centrifugal_force_off_clutch;
-            p_mod *= 0.8;
-            int p_shift = MAX(0, this->p_overlap_begin - centrifugal_force_on_clutch);
+            p_mod *= 0.7;
+            int p_shift = MAX(0, this->p_apply_overlap_begin - centrifugal_force_on_clutch);
             return this->calc_mpc_sol_shift_ps(p_shift, p_mod);
         }
     }
@@ -499,7 +518,7 @@ const uint8_t momentum_factors[8] = { 100, 100, 100, 100, 80, 80, 100, 100 }; //
 
 uint16_t ReleasingShift::calc_sync_mod_pressure() {
     // Freeing torque factored with momentum
-    float raw = MAX(0, abs_input_trq + this->correction_trq + this->torque_adder);
+    float raw = MAX(0, abs_input_trq + this->correction_trq + this->trq_adder);
     float freeing = (this->freeing_trq * momentum_factors[sid->inf.map_idx]) / 100.0;
 
     float tmp = ((pm->release_coefficient() * (float)this->trq_at_apply_clutch) / pm->sliding_coefficient());
@@ -543,7 +562,7 @@ float ReleasingShift::calculate_freeing_trq_multiplier() {
         if (sd->pedal_delta_per_second < 0) {
             output = 1.0;
         } else {
-            output = interpolate_float(sd->pedal_delta_per_second, 1.0, 2.5, 50, 300, InterpType::Linear);
+            output = interpolate_float(sd->pedal_delta_per_second, 1.0, 2.5, 20, 300, InterpType::Linear);
         }
         if (manual == sid->profile) {
             output = MIN(2.5, output * 1.25);
@@ -569,6 +588,9 @@ uint16_t ReleasingShift::calc_cycles_mod_phase1() {
             calc /= this->freeing_trq;
         }
         ret = MAX(0, max_cycles - calc);
+        if (sid->chars.extra_speed) {
+            ret = (float)ret * interpolate_float(sd->input_rpm, 1.0, 0.5, 1000, 4000, InterpType::Linear);
+        }
         if (sd->atf_temp < 30 && ret <= this->cycles_high_filling) {
             ret = this->cycles_high_filling;
         }
@@ -578,10 +600,14 @@ uint16_t ReleasingShift::calc_cycles_mod_phase1() {
 }
 
 uint16_t ReleasingShift::calc_cycles_mod_phase2() {
-    uint16_t ret = 4;
-    if (this->upshifting) {
+    uint16_t ret = 5;
+    if (!this->upshifting) {
+        if (sid->chars.extra_speed) {
+            ret = (float)ret * interpolate_float(sd->input_rpm, 1.0, 0.5, 1000, 4000, InterpType::Linear);
+        }
+    } else {
         int max = this->cycles_high_filling + this->cycles_ramp_filling;
-        ret = MAX(4, max - this->fill_1_mpc_cycles);
+        ret = MAX(5, max - this->fill_1_mpc_cycles);
     }
     return ret;
 }

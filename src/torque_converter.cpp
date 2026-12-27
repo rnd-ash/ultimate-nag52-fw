@@ -1,6 +1,7 @@
 #include "torque_converter.h"
 #include "canbus/can_defines.h"
 #include "canbus/can_hal.h"
+#include "esp_log.h"
 #include "nvs/eeprom_config.h"
 #include "nvs/module_settings.h"
 #include "solenoids/solenoids.h"
@@ -38,6 +39,7 @@ const int16_t TCC_PID_IZ_PULL[5] = {300, 200, 100, 30, 3};
 
 const int16_t TCC_PID_PZ_PUSH[5] = {50, 50, 75, 100, 125};
 const int16_t TCC_PID_IZ_PUSH[5] = {300, 20, 5, 2, 2};
+const int TCC_COAST_I_DIVISOR = 500; // 100 * 100 / 20 ms
 
 TorqueConverter::TorqueConverter(uint16_t max_gb_rating)  {
     if (0 == TCC_CURRENT_SETTINGS.tcc_max_trq_override) {
@@ -103,12 +105,13 @@ void TorqueConverter::diag_toggle_tcc_sol(bool en) {
 
 void TorqueConverter::fill_tcc(GearboxGear g, SensorData* sd) {
     this->map_pressure = this->get_tcc_adapt_map_pressure(g, sd);
-    int end = MAX(this->map_pressure + this->min_tcc_pressure, 0);
+    int end = MAX(this->map_pressure, 0);
     if (0 == this->command_p_stage) {
         // Init
         this->tcc_shift_pressure = TCC_CURRENT_SETTINGS.prefill_pressure + this->min_tcc_pressure;
-        this->timer_command_p = TCC_CURRENT_SETTINGS.prefill_cycles;
+        this->timer_command_p = TCC_CURRENT_SETTINGS.prefill_cycles/2;
         this->command_p_stage = 1;
+        this->observed_fill_time = 0;
     }
     if (1 == this->command_p_stage) {
         this->tcc_shift_pressure = TCC_CURRENT_SETTINGS.prefill_pressure + this->min_tcc_pressure;
@@ -118,8 +121,15 @@ void TorqueConverter::fill_tcc(GearboxGear g, SensorData* sd) {
         }
     } else if (2 == this->command_p_stage) {
         this->tcc_shift_pressure = linear_ramp_with_timer(TCC_CURRENT_SETTINGS.prefill_pressure, end, this->timer_command_p) + this->min_tcc_pressure;
-        if (0 == this->timer_command_p || this->actual_slip_abs < 10) {
+        if (0 == this->timer_command_p) {
             this->command_p_stage = 3;
+            this->timer_command_p = 10;
+        }
+    } else if (3 == this->command_p_stage) {
+        this->tcc_shift_pressure = end + this->min_tcc_pressure;
+        if (0 == this->timer_command_p) {
+            this->command_p_stage = 4;
+            ESP_LOGI("TCC", "Fill end without application");
         }
     } else {
         // Exit
@@ -129,39 +139,39 @@ void TorqueConverter::fill_tcc(GearboxGear g, SensorData* sd) {
         this->timer_till_pid = 25; // Block PID for 1/2 second
         this->current_tcc_state = InternalTccState::Slipping;
         this->tcc_shift_pressure = end;
-
+    }
+    // Adaptation (TODO)
+    this->observed_fill_time += 1;
+    if (this->clutch_torque > VEHICLE_CONFIG.engine_drag_torque/8.0) { // 1.2x drag torque = slip
+      ESP_LOGI("TCC", "Fill completed after %d cycles", this->observed_fill_time);
+      this->command_p_stage = 4;
     }
 
 }
 
-uint16_t TorqueConverter::calculate_slip_target(SensorData* sensors) {
+uint16_t TorqueConverter::calculate_slip_target(SensorData* sensors, TccReqState engine_request) {
     int target = SLIP_V_WHEN_OPEN;
     int inc = 0;
     if (this->pulling) {
         int pedal_as_percent = (sensors->pedal_pos*100)/250;
         target = this->slip_rpm_target_map->get_value(pedal_as_percent, sensors->input_rpm);
-        targ_slip_pid = 0;
     } else {
         target = (int)interpolate_linear_array(sensors->input_rpm, 5, SLIP_X_COAST, SLIP_Z_COAST);
     }
 
-    TccReqState e_req = egs_can_hal->get_engine_tcc_override_request(100);
-    if (TCC_CURRENT_SETTINGS.react_on_engine_open_request && e_req == TccReqState::Open) {
-        target = SLIP_V_WHEN_OPEN;
-    } else if (TCC_CURRENT_SETTINGS.react_on_engine_slip_request && e_req == TccReqState::Slipping) {
+    if (TCC_CURRENT_SETTINGS.react_on_engine_slip_request && engine_request == TccReqState::Slipping) {
+        target += 10;
+    }
+    if (this->upshifting) {
         target += 10;
     }
 
-    if (sensors->pedal_delta_per_second >= 50 || sensors->input_rpm > 1800) {
-        // TODO
-        targ_slip_pid = 0;
+    if (sensors->pedal_delta_per_second >= 20) {
+        inc = linear_ramp_with_timer(10, 0, this->timer_inc_slip);
     } else {
-        if (this->actual_slip_abs - this->old_actual_slip_abs > 0 && target + inc < this->actual_slip_abs) {
-            targ_slip_pid = MIN(50, (this->actual_slip_abs - target));
-        }
         this->timer_inc_slip = 150;
     }
-    return MAX(target, SLIP_V_WHEN_LOCKED);
+    return MAX(target + inc, SLIP_V_WHEN_LOCKED);
 }
 
 void TorqueConverter::calculate_min_pressure(SensorData* sensors, GearboxGear current_g) {
@@ -185,6 +195,8 @@ bool TorqueConverter::check_if_pulling(SensorData* sensors) {
             this->timer_till_adapt = 150; // 3 seconds
             this->timer_till_pid = 50;
             this->pid_i_val = 0;
+            this->pid_i_val_old = 0;
+            this->coast_i_remainder = 0;
         }
     } else {
         // Pushing, check if we are pulling now
@@ -196,6 +208,7 @@ bool TorqueConverter::check_if_pulling(SensorData* sensors) {
             this->timer_till_adapt = 150; // 3 seconds
             this->pid_i_val = 0;
             this->pid_i_val_old = 0;
+            this->coast_i_remainder = 0;
             this->timer_till_pid = 50;
         }
     }
@@ -216,13 +229,7 @@ void TorqueConverter::calculate_torque_correction(SensorData* sensors) {
             this->torque_correction_adapt = first_order_filter(FILTER_SIZE, (this->filtered_engine_trq-this->filtered_pump_trq), this->torque_correction_adapt);
         }
     }
-    int corr_torque = 0;
-    if (false) {
-        // TODO (M_CORRECTION enabled or not??)
-        corr_torque = 0;
-    } else {
-        corr_torque = (this->torque_correction_adapt/100);
-    }
+    int corr_torque = (this->torque_correction_adapt/100);
 
     int engine_trq = sensors->converted_torque - corr_torque;
 
@@ -236,7 +243,7 @@ void TorqueConverter::calculate_torque_correction(SensorData* sensors) {
     int pedal_spd_abs = abs(sensors->pedal_delta_per_second);
     if (pedal_spd_abs > 50) {
         if (sensors->pedal_delta_per_second < 1) {
-            float adder = 0.2 * (float)pedal_spd_abs;
+            float adder = -0.2 * (float)pedal_spd_abs;
             adder = MAX(adder, -50);
             engine_trq += adder;
         } else {
@@ -246,6 +253,9 @@ void TorqueConverter::calculate_torque_correction(SensorData* sensors) {
         }
     }
 
+    int tcc_input_torque = MAX(0, engine_trq - (this->filtered_pump_trq/100));
+    this->clutch_torque = tcc_input_torque;
+    
     if (engine_trq <= 0) {
         engine_trq += pump_trq_targ;
         if (engine_trq > 0) {
@@ -259,13 +269,12 @@ void TorqueConverter::calculate_torque_correction(SensorData* sensors) {
     }
     this->tcc_engine_trq = MAX(0, engine_trq);
 
-    int tcc_input_torque = MAX(0, this->filtered_engine_trq - (this->filtered_pump_trq/100));
-    this->input_side = tcc_input_torque;
+    
 }
 
-void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear current_g) {
+void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear current_g, bool engine_requests_open) {
     this->calculate_min_pressure(sd, current_g);
-    bool should_open = false;
+    bool should_open = engine_requests_open;
     // Temperature processing
     if (InternalTccState::Open == this->current_tcc_state) {
         if (sd->atf_temp < -10 || sd->atf_temp > 200) {
@@ -283,7 +292,7 @@ void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear cur
     }
 
     // Open on very low torque
-    if (InternalTccState::Open == this->current_tcc_state && sd->converted_torque < VEHICLE_CONFIG.engine_drag_torque/10.0) {
+    if (InternalTccState::Open == this->current_tcc_state && sd->converted_torque <= VEHICLE_CONFIG.engine_drag_torque/10.0) {
         should_open = true;
     }
     // Todo friction wattage calc (unsure of relevance)
@@ -294,16 +303,16 @@ void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear cur
         this->pid_i_val = 0;
         this->command_p_stage = 0;
         // TODO - Engagement RPM is different to slip target RPM threshold
-        if (slip_target < SLIP_V_WHEN_OPEN && !should_open) {
+        if (slip_target < SLIP_V_WHEN_OPEN && !should_open && !is_shifting && this->timer_block_slipping == 0) {
             this->target_tcc_state = InternalTccState::Slipping;
             // Start filling!
             this->fill_tcc(current_g, sd);
         }
     } else if (this->current_tcc_state == InternalTccState::Open && this->target_tcc_state == InternalTccState::Slipping) {
         // Open -> Slipping
-        if (slip_target > SLIP_V_WHEN_OPEN*1.1 || should_open) {
+        if (slip_target > SLIP_V_WHEN_OPEN*1.1 || should_open || is_shifting) {
             this->target_tcc_state = InternalTccState::Open;
-            this->tcc_commanded_pressure = 0;
+            this->timer_block_slipping = 10;
         } else {
             this->fill_tcc(current_g, sd);
         }
@@ -311,7 +320,18 @@ void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear cur
         // Slipping
         if (slip_target > SLIP_V_WHEN_OPEN*1.1 || should_open) {
             this->target_tcc_state = InternalTccState::Open;
+            this->timer_block_slipping = 10;
         }
+    }
+
+    if (this->is_shifting && this->shift_prefill_adapt_en) {
+      this->current_tcc_state = InternalTccState::Open;
+      this->timer_block_slipping = 10;
+    }
+
+    const bool regulating_slip = this->current_tcc_state == InternalTccState::Slipping && this->target_tcc_state == InternalTccState::Slipping;
+    if (!regulating_slip || !TCC_CURRENT_SETTINGS.pid_enable) {
+        this->coast_i_remainder = 0;
     }
 
     // Now process output pressures
@@ -324,16 +344,13 @@ void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear cur
         // Open -> Slipping
         // PID and MAP pressure set by fill_tcc()
         this->tcc_commanded_pressure = this->tcc_shift_pressure;
-    } else if (this->current_tcc_state == InternalTccState::Slipping && this->target_tcc_state == InternalTccState::Slipping) {
+    } else if (regulating_slip) {
         // Slipping (Steady)
         this->tcc_shift_pressure = 0;
         this->map_pressure = this->get_tcc_adapt_map_pressure(current_g, sd);
+        const int previous_coast_i_remainder = this->coast_i_remainder;
 
-        bool is_adaptable = TCC_CURRENT_SETTINGS.adapt_enable &&
-            this->target_tcc_state == InternalTccState::Slipping &&
-            this->current_tcc_state == InternalTccState::Slipping &&
-            sd->converted_driver_torque > VEHICLE_CONFIG.engine_drag_torque / 20.0 && // 1/2 drag torque
-            !is_shifting;
+        bool is_adaptable = TCC_CURRENT_SETTINGS.adapt_enable && !is_shifting;
         if (TCC_CURRENT_SETTINGS.pid_enable) {
             // Do PID
             this->pid_i_val_old = this->pid_i_val;
@@ -341,21 +358,41 @@ void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear cur
             if (this->pulling) {
                 this->pid_p_weight = (int)interpolate_linear_array(slip_delta, 5, TCC_PID_X, TCC_PID_PZ_PULL);
                 if (0 == this->timer_till_pid) {
-                        this->pid_i_weight = (int)interpolate_linear_array(slip_delta, 5, TCC_PID_X, TCC_PID_IZ_PULL);
+                    this->pid_i_weight = (int)interpolate_linear_array(slip_delta, 5, TCC_PID_X, TCC_PID_IZ_PULL);
                 } else {
                     this->pid_i_val = ((this->pid_p_weight * slip_delta) / 1000) * -10;
                 }
-
             } else {
                 pid_p_weight = (int)interpolate_linear_array(slip_delta, 5, TCC_PID_X, TCC_PID_PZ_PUSH);
                 pid_i_weight = (int)interpolate_linear_array(slip_delta, 5, TCC_PID_X, TCC_PID_IZ_PUSH);
             }
-            int i_adder = (((this->pid_i_weight * slip_delta) / 100) * 20) / 100;
-            this->pid_i_val += i_adder;
+            // PID handling when shifting
+            if (this->is_shifting) {
+              if (this->upshifting) {
+                this->pid_i_val = this->pid_i_val_old;
+              } else if (!this->upshifting && this->release_shifting) {
+                this->pid_i_val = MIN(0, this->pid_i_val);
+                this->coast_i_remainder = 0;
+              }
+            } else if (!this->pulling || 0 == this->timer_till_pid) {
+                if (this->pulling) {
+                    const int i_adder = (((this->pid_i_weight * slip_delta) / 100) * 20) / 100;
+                    this->pid_i_val += i_adder;
+                } else {
+                    const int coast_i_step = this->pid_i_weight * slip_delta + this->coast_i_remainder;
+                    this->pid_i_val += coast_i_step / TCC_COAST_I_DIVISOR;
+                    this->coast_i_remainder = coast_i_step % TCC_COAST_I_DIVISOR;
+                }
+            }
             // Dynamic PID modifier
             if (this->actual_slip_abs < SLIP_V_WHEN_OPEN) {
                 if (sd->pedal_delta_per_second > 20) {
-                    this->pid_i_val = 0;
+                    this->pid_i_val -= sd->pedal_delta_per_second;
+                    this->timer_till_adapt = 150;
+                }
+                if (sd->pedal_delta_per_second < -10) {
+                    this->pid_i_val -= abs(sd->pedal_delta_per_second/10);
+                     this->timer_till_adapt = 150;
                 }
             }
 
@@ -371,6 +408,7 @@ void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear cur
         if (this->tcc_commanded_pressure > 15000 || this->tcc_commanded_pressure < 0) {
             is_adaptable = false;
             this->pid_i_val = this->pid_i_val_old;
+            this->coast_i_remainder = previous_coast_i_remainder;
             this->tcc_commanded_pressure = MIN(15000, MAX(0, this->tcc_commanded_pressure));
         }
 
@@ -437,6 +475,10 @@ void TorqueConverter::process_open_or_slip_state(SensorData* sd, GearboxGear cur
 
 }
 
+void TorqueConverter::set_shift_prefill_adapting(bool adapting) {
+    this->shift_prefill_adapt_en = adapting && this->is_shifting;
+}
+
 void TorqueConverter::update(GearboxGear curr_gear, GearboxGear targ_gear, PressureManager* pm, AbstractProfile* profile, SensorData* sensors) {
     // Timers
     if (this->timer_inc_slip > 0) {
@@ -451,12 +493,11 @@ void TorqueConverter::update(GearboxGear curr_gear, GearboxGear targ_gear, Press
     if (this->timer_till_pid > 0) {
         this->timer_till_pid -= 1;
     }
+    if (this->timer_block_slipping > 0) {
+        this->timer_block_slipping -= 1;
+    }
     // Pulling / Pushing check
     this->pulling = this->check_if_pulling(sensors);
-
-    if (curr_gear != targ_gear) {
-        this->timer_till_adapt = MAX(this->timer_till_adapt, 50); // Wait 1 second after shifting to adapt (Also don't adapt during shifts)
-    }
 
     this->calculate_torque_correction(sensors);
     int load_as_percent = abs(((int)this->tcc_engine_trq*100) / this->rated_max_torque);
@@ -484,11 +525,15 @@ void TorqueConverter::update(GearboxGear curr_gear, GearboxGear targ_gear, Press
         this->timer_command_p = 0;
         this->timer_till_adapt = 10;
         this->timer_till_pid = 10;
+        this->coast_i_remainder = 0;
         return;
     }
 
+    const TccReqState engine_request = egs_can_hal->get_engine_tcc_override_request(100);
+    const bool engine_requests_open = TCC_CURRENT_SETTINGS.react_on_engine_open_request &&
+                                      engine_request == TccReqState::Open;
     GearboxGear cmp_gear = curr_gear;
-    this->slip_target = this->calculate_slip_target(sensors);
+    this->slip_target = this->calculate_slip_target(sensors, engine_request);
     // TCC Disable check
     if (
         ((cmp_gear == GearboxGear::First && !TCC_CURRENT_SETTINGS.enable_d1)||
@@ -499,7 +544,7 @@ void TorqueConverter::update(GearboxGear curr_gear, GearboxGear targ_gear, Press
     ) {
         this->slip_target = SLIP_V_WHEN_OPEN*2; // 200RPM = Way out of open range
     }
-    this->process_open_or_slip_state(sensors, curr_gear);
+    this->process_open_or_slip_state(sensors, cmp_gear, engine_requests_open);
 
     if (is_shifting) {
         this->timer_till_pid = 50;
@@ -582,4 +627,5 @@ void TorqueConverter::shift_end() {
     this->is_shifting = false;
     this->upshifting = false;
     this->release_shifting = false;
+    this->shift_prefill_adapt_en = false;
 }

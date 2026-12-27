@@ -12,6 +12,7 @@ struct TorqueRequstData {
     TorqueRequestControlType ty;
     TorqueRequestBounds bounds;
     float amount;
+    uint16_t fake_engine_rpm;
 };
 
 const DRAM_ATTR uint8_t STEP_RES_CONTINUE = 0;
@@ -51,6 +52,7 @@ struct ShiftInterfaceData {
     float diff_ratio;
     uint16_t max_gb_trq;
     float ratio_old_gear;
+    float ratio_new_gear;
     uint16_t n3_rpm;
 };
 
@@ -71,6 +73,8 @@ public:
         bool stationary,
         bool is_upshift
     ) = 0;
+
+    virtual bool is_release_shift() = 0;
 
     uint8_t step(
         uint8_t phase_id,
@@ -148,7 +152,6 @@ protected:
     short calc_correction_trq(ShiftStyle style, short momentum);
     int32_t momentum_pid[3] = { 0,0,0 };
     virtual uint16_t max_p_mod_pressure() = 0;
-    virtual bool is_release_shift() = 0;
     uint16_t threshold_rpm = 0;
     uint16_t torque_req_val = 0;
 
@@ -173,7 +176,8 @@ protected:
 
     uint8_t timer_p_adapt = 0;
     uint16_t adapting_trq_limit = 0;
-    uint16_t adapting_turbine_spd = 0;
+    uint16_t p_adapting_turbine_spd_start = 0;
+    uint16_t p_adapting_turbine_spd_end = 0;
     int adapting_p_adapt_trq = 0;
     int adapting_p_adapt_pressure = 0;
 
@@ -184,7 +188,7 @@ protected:
     uint8_t torque_adaptation_stage = 0;
     uint16_t old_engine_rpm = 0;
 
-    // Multiplied by 10x
+    // True value
     int32_t first_order_pump_trq_filter = 0;
 
     int32_t pid_sum = 0;
@@ -205,12 +209,14 @@ protected:
     bool n3_moving = false;
     float loss_torque = 0;
     int pid_err_i = 0;
+
+    int p_apply_overlap_begin = 0;
 };
 
 // Helper functions
 namespace ShiftHelpers {
     float get_shift_intertia(uint8_t shift_idx);
-    void calc_shift_flags(ShiftInterfaceData* sid, SensorData* sd, bool bleed_phase);
+    void calc_shift_flags(ShiftInterfaceData* sid, SensorData* sd, bool bleed_phase, bool manual_shift);
 
     uint8_t cycles_crossover_overlap(GearChange change, uint16_t abs_input_torque, uint16_t input_rpm);
     uint8_t cycles_crossover_overlap2(GearChange change, uint16_t abs_input_torque, uint16_t input_rpm);

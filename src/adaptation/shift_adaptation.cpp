@@ -138,12 +138,13 @@ int16_t ShiftAdaptationSystem::get_pushing_torque_offset(uint8_t shift_idx, uint
 void ShiftAdaptationSystem::offset_prefill_cycles(uint8_t shift_idx, int8_t offset) {
     if (nullptr != this->prefill_time_map) {
         int16_t* ptr = this->prefill_time_map->get_current_data();
+        const int limit_cycles = ADP_CURRENT_SETTINGS.prefill_max_time_delta / 20;
         ptr[shift_idx] += offset;
-        if (ptr[shift_idx] > ADP_CURRENT_SETTINGS.prefill_max_time_delta) {
-            ptr[shift_idx] = ADP_CURRENT_SETTINGS.prefill_max_time_delta;
+        if (ptr[shift_idx] > limit_cycles) {
+            ptr[shift_idx] = limit_cycles;
             ESP_LOGW("ADAPT", "Prefill cycles max limit reached");
-        } else if (ptr[shift_idx] < -ADP_CURRENT_SETTINGS.prefill_max_time_delta) {
-            ptr[shift_idx] = -ADP_CURRENT_SETTINGS.prefill_max_time_delta;
+        } else if (ptr[shift_idx] < -limit_cycles) {
+            ptr[shift_idx] = -limit_cycles;
             ESP_LOGW("ADAPT", "Prefill cycles min limit reached");
         } else {
             ESP_LOGI("ADAPT", "Prefill cycles offset by %d to %d", offset, ptr[shift_idx]);

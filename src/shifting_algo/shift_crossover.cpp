@@ -10,9 +10,8 @@ const DRAM_ATTR uint8_t PHASE_OVERLAP2         = 3;
 const DRAM_ATTR uint8_t PHASE_MAX_PRESSURE     = 4;
 const DRAM_ATTR uint8_t PHASE_END_CONTROL      = 5;
 
-uint8_t FAC_TABLE[8] = {90, 90, 85, 70, 100, 100, 100, 100};
-float RAMP_LIMITS[8] = {0.325, 0.625, 0.55, 0, 0, 0, 0, 0};
-float ADAPT_LIMITS[8] = {1.5, 2.0, 2.5, 3.0, 0, 0, 1.0, 1.0};
+float RAMP_LIMITS[8] = {0.4, 0.625, 0.75, 0.75, 0, 0, 0, 0};
+float ADAPT_LIMITS[8] = {1.2, 1.2, 1.75, 3, 0, 0, 1.4, 1.9};
 
 CrossoverShift::CrossoverShift(ShiftInterfaceData* data) : ShiftingAlgorithm(data) {
     this->adapting_trq_limit = ((float)VEHICLE_CONFIG.engine_drag_torque/10.0)*ADAPT_LIMITS[sid->inf.map_idx];
@@ -171,11 +170,11 @@ uint8_t CrossoverShift::phase_fill() {
         this->p_apply_clutch = set_p_apply_clutch_with_spring(high_filling_p);
         if (0 == this->timer_shift) {
             if (
-                abs_input_trq < this->ramp_filling_trq_limit && upshifting
+                abs_input_trq < this->ramp_filling_trq_limit && upshifting && !sid->manual_shift
             ) {
                 // Ramp filling
                 this->subphase_shift = 4;
-                // Switch adapting to pressure
+                // Switch adapting filling time
                 this->do_fill_time_adaptation = false;
                 this->do_fill_pressure_adaptation = false;
                 this->fill_via_ramp = true;
@@ -196,9 +195,6 @@ uint8_t CrossoverShift::phase_fill() {
         uint16_t p_mod_1 = this->calc_mod_with_filling_trq_and_freewheeling(this->p_apply_clutch);
         uint16_t p_mod_2 = this->calc_mod_min_abs_trq(low_filling_p);
         this->mod_sol_pressure = MAX(p_mod_1, p_mod_2);
-        if (this->do_fill_pressure_adaptation || (this->fill_via_ramp && this->upshifting)) {
-            sid->tcc->shift_start(this->upshifting, false);
-        }
     }
     else if (2 == this->subphase_shift) {
         // Porsche SW in most aggressive mode cuts torque here
@@ -248,7 +244,7 @@ uint8_t CrossoverShift::phase_fill() {
         uint16_t targ = this->set_p_apply_clutch_with_spring(500);
         this->p_apply_clutch = linear_ramp_with_timer(this->p_apply_clutch, targ, this->timer_shift);
         this->mod_sol_pressure = this->calc_overlap2_mod();
-        if (0 == this->timer_shift || sid->ptr_r_clutch_speeds->off_clutch_speed > CRS_CURRENT_SETTINGS.clutch_stationary_rpm) {
+        if (0 == this->timer_shift) {
             this->timer_shift = 12;
             this->subphase_shift += 1;
         }
@@ -257,7 +253,7 @@ uint8_t CrossoverShift::phase_fill() {
         uint16_t targ = this->set_p_apply_clutch_with_spring(700);
         this->p_apply_clutch = linear_ramp_with_timer(this->p_apply_clutch, targ, this->timer_shift);
         this->mod_sol_pressure = this->calc_overlap2_mod();
-        if (0 == this->timer_shift || sid->ptr_r_clutch_speeds->off_clutch_speed > CRS_CURRENT_SETTINGS.clutch_stationary_rpm) {
+        if (0 == this->timer_shift) {
             ret = PHASE_OVERLAP;
         }
     }
@@ -303,6 +299,7 @@ uint8_t CrossoverShift::phase_overlap() {
         this->p_apply_overlap_begin = this->p_apply_clutch + centrifugal_force_on_clutch;
         this->timer_shift = ShiftHelpers::cycles_crossover_overlap(sid->change, abs_input_trq, sd->input_rpm);
         this->subphase_shift += 1;
+        calculate_dynamic_inertia(); // First time to arm the filter
     }
     if (!this->upshifting) {
         this->calculate_accel_trq_corr();
@@ -335,7 +332,7 @@ uint8_t CrossoverShift::phase_overlap() {
     // Mod pressure depends on the current situation
     if (abs_input_trq < this->ramp_filling_trq_limit*1.5 && fill_via_ramp) {
         this->mod_sol_pressure = this->calc_overlap2_mod();
-    } else if (abs_input_trq < this->adapting_trq_limit && (this->do_fill_time_adaptation || (sid->shift_flags & SHIFT_FLAG_COAST_54_43) != 0)) {
+    } else if ((abs_input_trq < this->adapting_trq_limit && this->do_fill_time_adaptation) || ((sid->shift_flags & SHIFT_FLAG_COAST_54_43) != 0)) {
         this->fill_via_ramp = false;
         this->mod_sol_pressure = this->calc_overlap2_mod();
     } else {
@@ -346,11 +343,9 @@ uint8_t CrossoverShift::phase_overlap() {
         this->mod_sol_pressure = MAX(p_mod_1, p_mod_2);
     }
     if (
-        0 == this->timer_shift ||
+        1 == this->timer_shift || // Not a bug (Next phase will have full overlap torque, rather than 2 phases with the same torque value)
         sid->ptr_r_clutch_speeds->off_clutch_speed > CRS_CURRENT_SETTINGS.clutch_stationary_rpm
     ) {
-        // Next phase on clutch movement or timeout
-        sid->tcc->shift_start(this->upshifting, false);
         ret = PHASE_OVERLAP2;
     }
     this->shift_sol_pressure = this->correct_shift_shift_pressure(this->p_apply_clutch);
@@ -359,22 +354,10 @@ uint8_t CrossoverShift::phase_overlap() {
 
 uint16_t CrossoverShift::get_trq_adder_map_val() {
     float map_val = pm->find_decent_adder_torque(sid->change, this->abs_input_trq, sd->output_rpm);
-    if (upshifting) {
-        if (sid->profile == manual) {
-            map_val *= 1.25;
-        } else if (sid->chars.extra_speed) {
-            map_val *= 1.5;
-        }
-    } else {
-        // So dynamic downshifts feel nicer
-        if (sid->manual_shift) {
-            map_val *= 1.25;
-        }
-        if (sid->profile == manual) {
-            map_val *= 1.25;
-        } else if (sid->chars.extra_speed) {
-            map_val *= 1.5;
-        }
+    if (sid->profile == manual) {
+        map_val *= 1.1;
+    } else if (sid->chars.extra_speed) {
+        map_val *= 1.25;
     }
     // Correct based on acceleration (Ordering is important here)
     if (upshifting) {
@@ -403,7 +386,11 @@ void CrossoverShift::calculate_accel_trq_corr() {
         accel_corr_trq = ((ShiftHelpers::get_shift_intertia(sid->inf.map_idx) * MECH_PTR->ratio_table[sid->inf.curr_g] / 1000) * 6.0 * sid->diff_ratio/10.0) * sd->acceleration_ms2;
         accel_corr_trq /= (int)VEHICLE_CONFIG.wheel_circumference;
         accel_corr_trq /= 10;
-        this->torque_accel_corr = MIN(accel_corr_trq, this->torque_accel_corr);
+        if (this->upshifting) {
+            this->torque_accel_corr = MAX(accel_corr_trq, this->torque_accel_corr);
+        } else {
+            this->torque_accel_corr = MIN(accel_corr_trq, this->torque_accel_corr);
+        }
     }
 }
 
@@ -573,22 +560,12 @@ uint16_t CrossoverShift::calc_overlap_mod_min(int p_shift) {
 }
 
 uint16_t CrossoverShift::calc_overlap2_mod() {
-    int p_shift = (int)this->p_apply_clutch * sid->inf.pressure_multi_spc_int;
-    p_shift /= 1000;
-    int centrifugal = sid->inf.pressure_multi_mpc_int * sid->inf.centrifugal_factor_off_clutch_int;
-    centrifugal /= 1000;
-    centrifugal += (((this->centrifugal_force_off_clutch * sid->inf.pressure_multi_mpc_int) / 1000) * sid->inf.centrifugal_factor_off_clutch_int) / 100;
+    int p_shift = ((int)this->p_apply_clutch * sid->inf.pressure_multi_spc_int) / 1000;
     int base = 250 * sid->inf.pressure_multi_mpc_int;
     base /= 1000;
+    int centrifugal = (((this->centrifugal_force_off_clutch * sid->inf.pressure_multi_spc_int) / 1000) * sid->inf.centrifugal_factor_off_clutch_int) / 100 + base;
+    int p_mod = MAX(0, p_shift - centrifugal);
 
-    centrifugal += base;
-
-    int p_mod = 0;
-    if (centrifugal < p_shift) {
-        p_mod = p_shift - centrifugal;
-    } else {
-        p_mod = 0;
-    }
     p_mod += sid->inf.mpc_pressure_spring_reduction;
     p_mod = MIN(MAX(p_mod, 0), sid->MOD_MAX);
     return p_mod;
@@ -648,7 +625,7 @@ int16_t CrossoverShift::get_and_set_adapt_rpm_off_clutch() {
 }
 
 void CrossoverShift::fill_adapt() {
-    if (this->do_fill_time_adaptation && !this->end_of_fill_time_adapt) {
+    if (this->do_fill_time_adaptation && !this->end_of_fill_time_adapt && !this->torque_jumped) {
         // Waiting for clutch movement (Checked and verified)
         int16_t rpm_clamped = this->get_and_set_adapt_rpm_off_clutch();
         bool rpm_in_limits = (sd->input_rpm <= sd->engine_rpm && upshifting) || (sd->engine_rpm <= sd->input_rpm && !upshifting);
@@ -674,7 +651,7 @@ void CrossoverShift::fill_adapt() {
 }
 
 void CrossoverShift::overlap_adapt() {
-    if (this->do_fill_time_adaptation && !this->end_of_fill_time_adapt) {
+    if (this->do_fill_time_adaptation && !this->end_of_fill_time_adapt && !this->torque_jumped) {
         // Waiting for clutch movement (Checked and verified)
         int16_t rpm_clamped = this->get_and_set_adapt_rpm_off_clutch();
         int max_trq = pm->calc_max_torque_for_clutch(sid->targ_g, sid->applying, sid->prefill_info.low_fill_pressure_on_clutch, CoefficientTy::Sliding);
@@ -699,7 +676,7 @@ void CrossoverShift::overlap_adapt() {
 }
 
 void CrossoverShift::overlap2_adapt() {
-    if (this->do_fill_time_adaptation && !this->end_of_fill_time_adapt) {
+    if (this->do_fill_time_adaptation && !this->end_of_fill_time_adapt && !this->torque_jumped) {
         // Now we are FAR too late, so we must increase pressure
         int max_trq = pm->calc_max_torque_for_clutch(sid->targ_g, sid->applying, sid->prefill_info.low_fill_pressure_on_clutch, CoefficientTy::Sliding);
         if (max_trq < abs_input_trq + VEHICLE_CONFIG.engine_drag_torque/10.0 || sd->output_rpm < 150) {

@@ -231,19 +231,15 @@ void err_beep_loop(void *a)
 
 inline void set_start_enable(void)
 {
-    bool is_start_safe = gearbox->get_is_start_safe();
-    egs_can_hal->set_safe_start(is_start_safe);
     if (ioexpander != nullptr)
     {
-        ioexpander->set_start(is_start_safe);
+        ioexpander->set_start(gearbox->get_is_start_safe());
     }
 }
 
 void input_manager(void)
 {
-    PaddlePosition paddle_pos_last = PaddlePosition::None;
-    ShifterPosition shifter_pos_last = ShifterPosition::SignalNotAvailable;
-    ShifterPosition spos;
+    PaddlePosition shifter_pos_last = PaddlePosition::None;
     while (1)
     {
         pcb_gpio_matrix->read_input_signals();
@@ -255,12 +251,12 @@ void input_manager(void)
             {
                 gearbox->set_profile(prof);
             }
-            PaddlePosition paddle = egs_can_hal->get_paddle_position(100u);
-            if (paddle_pos_last != paddle)
+            PaddlePosition shifter_pos = shifter->get_tiptronic_position();
+            if (shifter_pos != shifter_pos_last)
             {
-                // Same position is ignored
+                // Same position, ignore
                 // Process last request of the user
-                switch (paddle)
+                switch (shifter_pos)
                 {
                 case PaddlePosition::Plus:
                     gearbox->inc_gear_request();
@@ -271,48 +267,8 @@ void input_manager(void)
                 default:
                     break;
                 }
-                paddle_pos_last = paddle;
-            }
 
-            spos = shifter->get_shifter_position();
-            if (spos != shifter_pos_last)
-            {
-                // Same position, ignore
-                // Process last request of the user
-                switch (spos)
-                {
-                case ShifterPosition::PLUS:
-                    gearbox->inc_gear_request();
-                    break;
-                case ShifterPosition::MINUS:
-                    gearbox->dec_gear_request();
-                    break;
-                default:
-                    break;
-                }
-                // Special handling for HFM CAN to trigger saving adaption values after driving and shifting to P
-                if (nullptr != hfm_engine   )
-                {
-                    if (ShifterPosition::P == spos)
-                    {
-                        // Save profile when shifting to P
-                        uint32_t driving_stop_time = GET_CLOCK_TIME();
-                        if (driving_stop_time - driving_start_time >= 10 * 60 * 1000)
-                        {
-                            // Car was driven for 10min or more, save adaption values when shifting to P
-                            hfm_engine->save();
-                            // Reset the driving start time
-                            driving_start_time = 0;
-                        }
-                    }
-                    else{
-                        if (ShifterPosition::D == shifter_pos_last){
-                            // Car is shifting out of D, start driving timer
-                            driving_start_time = GET_CLOCK_TIME();
-                        }
-                    }
-                }
-                shifter_pos_last = spos;
+                shifter_pos_last = shifter_pos;
             }
             shifter->update();
         }

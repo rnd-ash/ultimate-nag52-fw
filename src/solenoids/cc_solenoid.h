@@ -19,6 +19,7 @@ private:
     uint16_t current_target = 0;
     bool correct_cycle = false;
     int32_t pid[3] = { 0,0,0 };
+    uint32_t last_e_log_time = 0;
 };
 
 #endif

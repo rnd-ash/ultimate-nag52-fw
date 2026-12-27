@@ -30,6 +30,8 @@ You can see [here](https://docs.ultimate-nag52.net/en/gettingstarted/configurati
 * Keep TCC ISR disabled when saving last used gearbox profile to prevent potential TCU crash on shifting to P (@cipher982)
 * EGS52 CAN Kickdown signal processing
 * Prevent a poor parking lock signal alone from cancelling shifts
+* Fixed emergency torque reduction being overwritten during release shifts (@cipher982)
+ 
 
 # 25/10/26
 

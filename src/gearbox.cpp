@@ -478,8 +478,8 @@ bool Gearbox::elapse_shift(GearChange req_lookup, AbstractProfile* profile, bool
             sid.n3_rpm = this->speed_sensors.n3;
             uint32_t start_time = GET_CLOCK_TIME();
             bool stationary_shift = this->is_stationary();
-            // Shifter moved mid shift!
-            if (!is_shifter_in_valid_drive_pos(this->shifter_pos) && TCUIO::parking_lock() != 0) {
+            // Shifter moved mid shift! (Explicitly check == 1 so UINT8_MAX error does not falsely trigger N)
+            if (!is_shifter_in_valid_drive_pos(this->shifter_pos) && TCUIO::parking_lock() == 1) {
                 process_shift = false;
                 result = false;
                 n_detected = true;
@@ -635,8 +635,11 @@ void Gearbox::shift_thread()
             uint8_t substage = 0;
             uint8_t timer_s = 0;
             uint8_t timer_m = 0;
+            uint8_t garage_retry_count = 0;
+            constexpr uint8_t MAX_GARAGE_RETRIES = 3;
 
             bool completed_ok = false;
+            bool direction_changed = false;
             bool jump_to_pid = false;
             this->algo_feedback.active = true;
 
@@ -825,25 +828,49 @@ void Gearbox::shift_thread()
                         }
                     } else if (substage == 8) {
                         // Check for completion
+                        int rpm_delta_second = INT16_MAX;
+                        int rpm_delta_first = INT16_MAX;
+                        if (!into_reverse && (curr_target == GearboxGear::First || curr_target == GearboxGear::Second) && sensor_data.output_rpm > 40) {
+                            rpm_delta_second = abs(sensor_data.input_rpm - calc_input_rpm_from_req_gear(sensor_data.output_rpm, GearboxGear::Second, &this->gearboxConfig));
+                            rpm_delta_first = abs(sensor_data.input_rpm - calc_input_rpm_from_req_gear(sensor_data.output_rpm, GearboxGear::First, &this->gearboxConfig));
+                        }
                         if (rpm_delta <= GAR_CURRENT_SETTINGS.completed_rpm) {
                             // Sync is OK!
-                            //int rpm_delta_engine = abs(sensor_data.engine_rpm - sensor_data.input_rpm);
-                            //if (rpm_delta_engine > 150 || rpm_delta < 10) {
                             substage = 0;
                             stage = 2;
-                            //} else {
-                            //    if (sensor_data.output_rpm < 300) {
-                            //        this->pressure_mgr->set_shift_circuit(ShiftCircuit::sc_3_4, false);
-                            //        timer_s = interpolate_float(sensor_data.atf_temp, 40, 7, -30, 20, InterpType::Linear);
-                            //        substage += 1; // To stage 9
-                            //    } else {
-                            //        substage = 0;
-                            //        stage = 3; // Did not complete OK
-                            //    }
-                            //}
+                        } else if (rpm_delta_second <= GAR_CURRENT_SETTINGS.completed_rpm) {
+                            // 722.6 1-2/4-5 command valve rested in physical 2nd gear while rolling; accept 2nd so normal shifting can resume
+                            curr_target = GearboxGear::Second;
+                            this->target_gear = GearboxGear::Second;
+                            this->last_motion_gear = GearboxGear::Second;
+                            substage = 0;
+                            stage = 2;
+                        } else if (rpm_delta_first <= GAR_CURRENT_SETTINGS.completed_rpm) {
+                            curr_target = GearboxGear::First;
+                            this->target_gear = GearboxGear::First;
+                            this->last_motion_gear = GearboxGear::First;
+                            substage = 0;
+                            stage = 2;
                         } else if (0 == timer_s) {
-                            // Did not complete OK
-                            stage = 3;
+                            // Did not complete OK within sync window; bound stage=3 retries so shift_thread cannot loop forever
+                            if (garage_retry_count < MAX_GARAGE_RETRIES) {
+                                garage_retry_count += 1;
+                                substage = 0;
+                                stage = 3;
+                            } else {
+                                ESP_LOGW("SHIFT", "Garage shift max retries (%u) reached; completing shift", garage_retry_count);
+                                substage = 0;
+                                bool valid_dir = (!into_reverse && (this->shifter_pos == ShifterPosition::D || this->shifter_pos == ShifterPosition::N_D ||
+                                                                    this->shifter_pos == ShifterPosition::FOUR || this->shifter_pos == ShifterPosition::THREE ||
+                                                                    this->shifter_pos == ShifterPosition::TWO || this->shifter_pos == ShifterPosition::ONE)) ||
+                                                 (into_reverse && this->shifter_pos == ShifterPosition::R);
+                                if (valid_dir) {
+                                    stage = 2;
+                                } else {
+                                    completed_ok = false;
+                                    break;
+                                }
+                            }
                         }
                     } else {
                         // Stage 9 - Reset stage 1
@@ -898,12 +925,22 @@ void Gearbox::shift_thread()
                     completed_ok = false;
                     break;
                 }
+                if ((into_reverse && (this->shifter_pos == ShifterPosition::D || this->shifter_pos == ShifterPosition::N_D)) ||
+                    (!into_reverse && this->shifter_pos == ShifterPosition::R)) {
+                    completed_ok = false;
+                    direction_changed = true;
+                    break;
+                }
             }
 
             if (!completed_ok) {
                 ESP_LOGW("SHIFT", "Garage shift aborted");
-                curr_target = this->shifter_pos == ShifterPosition::P ? GearboxGear::Park : GearboxGear::Neutral;
-                curr_actual = this->shifter_pos == ShifterPosition::P ? GearboxGear::Park : GearboxGear::Neutral;
+                GearboxGear abort_gear = this->shifter_pos == ShifterPosition::P ? GearboxGear::Park : GearboxGear::Neutral;
+                curr_target = abort_gear;
+                curr_actual = abort_gear;
+                if (!direction_changed) {
+                    this->target_gear = abort_gear;
+                }
                 pressure_mgr->set_target_shift_pressure(4000);
             }
             else {
@@ -937,8 +974,16 @@ void Gearbox::shift_thread()
     { // Both gears are controllable
         if (is_fwd_gear(curr_target) != is_fwd_gear(curr_actual))
         {
-            // In this case, we set the current gear to neutral, then thread will re-spawn
+            // Hydraulically disengage to Neutral before re-spawning garage shift into opposite direction
             ESP_LOG_LEVEL(ESP_LOG_INFO, "SHIFTER", "Shifter got stuck in R-D. Returning and trying again");
+            if (curr_actual < GearboxGear::Third) {
+                this->pressure_mgr->set_shift_circuit(ShiftCircuit::sc_3_4, true);
+            }
+            this->pressure_mgr->set_shift_circuit(ShiftCircuit::sc_1_2, false);
+            this->pressure_mgr->set_shift_circuit(ShiftCircuit::sc_2_3, false);
+            pressure_mgr->set_target_modulating_pressure(1500);
+            pressure_mgr->set_target_shift_pressure(3000);
+            this->pressure_mgr->update_pressures(GearboxGear::Neutral, GearChange::_IDLE);
             this->actual_gear = GearboxGear::Neutral;
             goto cleanup;
         }
@@ -1053,6 +1098,9 @@ void Gearbox::controller_loop()
         last_position = this->shifter_pos;
         if (this->shifter_pos == ShifterPosition::P || this->shifter_pos == ShifterPosition::N)
         {
+            GearboxGear init_gear = (this->shifter_pos == ShifterPosition::P) ? GearboxGear::Park : GearboxGear::Neutral;
+            this->actual_gear = init_gear;
+            this->target_gear = init_gear;
             is_start_safe = true;
             break; // Default startup, OK
         }
@@ -1268,8 +1316,10 @@ void Gearbox::controller_loop()
                     this->engine_running = false;
                     tmp_rpm = 0;
                     this->last_motion_gear = GearboxGear::Second; // No pressure default
-                    this->actual_gear = GearboxGear::Neutral;
-                    this->target_gear = GearboxGear::Neutral;
+                    GearboxGear rest_gear = (this->shifter_pos == ShifterPosition::P) ? GearboxGear::Park : GearboxGear::Neutral;
+                    this->actual_gear = rest_gear;
+                    this->target_gear = rest_gear;
+                    last_position = ShifterPosition::SignalNotAvailable;
                 }
             } else {
                 this->engine_running_off_counter = 0;
@@ -1396,6 +1446,38 @@ void Gearbox::controller_loop()
                             }
                             last_position = this->shifter_pos;
                             this->timer_shifter_n = 10;
+                        }
+                    }
+                }
+                else if (!this->shifting)
+                {
+                    // State-consistency recovery when selector position did not change (e.g. after Park engine restart or transient shift abort)
+                    if (lock_state && this->shifter_pos == ShifterPosition::P &&
+                        (this->target_gear != GearboxGear::Park || this->actual_gear != GearboxGear::Park))
+                    {
+                        this->target_gear = GearboxGear::Park;
+                    }
+                    else if (!lock_state && this->engine_running)
+                    {
+                        if ((this->shifter_pos == ShifterPosition::D || this->shifter_pos == ShifterPosition::N_D) &&
+                            !is_fwd_gear(this->actual_gear) && !is_fwd_gear(this->target_gear))
+                        {
+                            if (!this->is_stationary() && this->calcGearFromRatio(false) && this->est_gear_idx >= 1 && this->est_gear_idx <= 5) {
+                                GearboxGear rec_gear = gear_from_idx(this->est_gear_idx);
+                                this->target_gear = rec_gear;
+                                this->last_motion_gear = rec_gear;
+                            } else {
+                                this->target_gear = this->last_motion_gear;
+                            }
+                        }
+                        else if (this->shifter_pos == ShifterPosition::R &&
+                                 this->actual_gear != GearboxGear::Reverse_First &&
+                                 this->actual_gear != GearboxGear::Reverse_Second &&
+                                 this->target_gear != GearboxGear::Reverse_First &&
+                                 this->target_gear != GearboxGear::Reverse_Second &&
+                                 this->sensor_data.output_rpm < GAR_CURRENT_SETTINGS.output_rpm_force_n)
+                        {
+                            this->target_gear = (this->last_motion_gear == GearboxGear::First) ? GearboxGear::Reverse_First : GearboxGear::Reverse_Second;
                         }
                     }
                 }

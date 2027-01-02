@@ -147,21 +147,22 @@ CanTorqueData Egs53Can::get_torque_data(const uint32_t expire_time_ms) {
     int16_t sta = INT16_MAX;
     int16_t esp = INT16_MAX;
     CanTorqueData ret = TORQUE_NDEF;
+    constexpr uint16_t TRQ_RAW_SNV_13BIT = 0x1FFF;
     if (
         this->ecm_ecu.get_ENG_RS2_PT(GET_CLOCK_TIME(), expire_time_ms, &rs2_pt) &&
         this->ecm_ecu.get_ENG_RS1_PT(GET_CLOCK_TIME(), expire_time_ms, &rs1_pt)
     ) {
-        if (rs2_pt.EngTrqStatic != INT16_MAX) {
-            sta = (rs2_pt.EngTrqStatic / 4) - 500;
+        if (rs2_pt.EngTrqStatic != TRQ_RAW_SNV_13BIT) {
+            sta = ((int16_t)rs2_pt.EngTrqStatic / 4) - 500;
         }
-        if (rs2_pt.EngTrqMaxETC != INT16_MAX) {
-            ret.m_max = (rs2_pt.EngTrqMaxETC / 4) - 500;
+        if (rs2_pt.EngTrqMaxETC != TRQ_RAW_SNV_13BIT) {
+            ret.m_max = ((int16_t)rs2_pt.EngTrqMaxETC / 4) - 500;
         }
-        if (rs2_pt.EngTrqMinTTC != INT16_MAX) {
-            ret.m_min = (rs2_pt.EngTrqMinTTC / 4) - 500;
+        if (rs2_pt.EngTrqMinTTC != TRQ_RAW_SNV_13BIT) {
+            ret.m_min = ((int16_t)rs2_pt.EngTrqMinTTC / 4) - 500;
         }
-        if (rs1_pt.EngTrqSel_D_TTC != INT16_MAX) {
-            esp = (rs1_pt.EngTrqSel_D_TTC / 4) - 500;
+        if (rs1_pt.EngTrqSel_D_TTC != TRQ_RAW_SNV_13BIT) {
+            esp = ((int16_t)rs1_pt.EngTrqSel_D_TTC / 4) - 500;
         }
     }
     if (INT16_MAX != sta && INT16_MAX != esp) {

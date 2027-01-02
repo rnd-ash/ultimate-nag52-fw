@@ -155,8 +155,17 @@ void ShiftAdaptationSystem::offset_prefill_cycles(uint8_t shift_idx, int8_t offs
 void ShiftAdaptationSystem::offset_spc_pressure(uint8_t shift_idx, int16_t offset) {
     if (nullptr != this->spc_offset_map) {
         int16_t* ptr = this->spc_offset_map->get_current_data();
+        const int16_t limit_mbar = (int16_t)ADP_CURRENT_SETTINGS.prefill_max_pressure_delta;
         ptr[shift_idx] += offset;
-        ESP_LOGI("ADAPT", "SPC pressure offset by %d to %d", offset, ptr[shift_idx]);
+        if (ptr[shift_idx] > limit_mbar) {
+            ptr[shift_idx] = limit_mbar;
+            ESP_LOGW("ADAPT", "SPC pressure offset max limit reached");
+        } else if (ptr[shift_idx] < -limit_mbar) {
+            ptr[shift_idx] = -limit_mbar;
+            ESP_LOGW("ADAPT", "SPC pressure offset min limit reached");
+        } else {
+            ESP_LOGI("ADAPT", "SPC pressure offset by %d to %d", offset, ptr[shift_idx]);
+        }
     }
 }
 

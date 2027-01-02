@@ -137,22 +137,71 @@ esp_err_t TCUIO::setup_io_layer() {
 }
 
 bool was_reading_from_engine = false;
-void update_tft_sensor() {
-    // Quickhand expression here
-    // parking_lock == UINT8_MAX -> True (Since PLL is not readable, just use engine temp)
-    // parking_lock == 1 -> True (Since PLL is engaged, just use engine temp)
-    // parking_lock == 0 -> False (We CAN use TFT temp!)
-    bool atf_from_engine_temp = raw_sensors.parking_lock != 0;
-    add_to_onepoll_sensor(&onepoll_parking_lock, raw_sensors.parking_lock);
+static uint8_t debounced_parking_lock = UINT8_MAX;
+static uint8_t pll_pending_state = UINT8_MAX;
+static uint8_t pll_debounce_cnt = 0;
+static bool park_tft_initialized = false;
+static int16_t park_est_tft_c = 25;
+static uint16_t park_tft_slew_ticks = 0;
 
-    bool reset_average = was_reading_from_engine != atf_from_engine_temp; // State change
-    int temperature = 25;
-    if (atf_from_engine_temp) {
-        // Request value from CAN
-        temperature = onepoll_motor_temperature.current_value;
+void update_tft_sensor() {
+    // Debounce raw parking-lock / starter-lockout reed switch (4 x 20ms = 80ms)
+    // because MPC/SPC PWM ripple on the shared 722.6 ATF/PLL line can cause single-sample ADC spikes > 3000.
+    const uint8_t raw_pll = raw_sensors.parking_lock;
+    if (debounced_parking_lock == UINT8_MAX && raw_pll != UINT8_MAX) {
+        debounced_parking_lock = raw_pll;
+        pll_pending_state = raw_pll;
+        pll_debounce_cnt = 0;
+    } else if (raw_pll == debounced_parking_lock) {
+        pll_pending_state = raw_pll;
+        pll_debounce_cnt = 0;
     } else {
-        // Use TFT value
-        temperature = raw_sensors.atf_temp_c;
+        if (raw_pll == pll_pending_state) {
+            if (++pll_debounce_cnt >= 4) {
+                debounced_parking_lock = raw_pll;
+                pll_debounce_cnt = 0;
+            }
+        } else {
+            pll_pending_state = raw_pll;
+            pll_debounce_cnt = 1;
+        }
+    }
+
+    bool atf_from_engine_temp = debounced_parking_lock != 0;
+    add_to_onepoll_sensor(&onepoll_parking_lock, debounced_parking_lock);
+
+    bool reset_average = false;
+    int16_t temperature = INT16_MAX;
+    if (atf_from_engine_temp) {
+        int16_t mot_temp = TCUIO::motor_temperature();
+        if (INT16_MAX != mot_temp) {
+            if (!park_tft_initialized) {
+                park_est_tft_c = mot_temp;
+                park_tft_initialized = true;
+                park_tft_slew_ticks = 0;
+                reset_average = true;
+            } else if (mot_temp > park_est_tft_c) {
+                // During stationary Park/Neutral warm-up, engine coolant heats much faster than pan ATF;
+                // slew upward at max ~1 C per 10s (500 x 20ms ticks) so cold ATF is not misread as 85 C.
+                if (++park_tft_slew_ticks >= 500) {
+                    park_est_tft_c += 1;
+                    park_tft_slew_ticks = 0;
+                }
+            } else if (mot_temp < park_est_tft_c) {
+                park_est_tft_c = mot_temp;
+                park_tft_slew_ticks = 0;
+            }
+        }
+        temperature = park_est_tft_c;
+    } else if (raw_pll == 0 && raw_sensors.atf_temp_c != INT_MAX) {
+        // Real TFT thermistor value is valid only when raw_pll == 0 as well
+        temperature = (int16_t)raw_sensors.atf_temp_c;
+        park_est_tft_c = temperature;
+        park_tft_initialized = true;
+        park_tft_slew_ticks = 0;
+        reset_average = (was_reading_from_engine != atf_from_engine_temp);
+    } else if (park_tft_initialized) {
+        temperature = park_est_tft_c;
     }
     // Temperature might be INT16_MAX (Something wrong with the signal)
     add_to_smoothed_sensor(&smoothed_sensor_atf_temp, temperature, reset_average);
